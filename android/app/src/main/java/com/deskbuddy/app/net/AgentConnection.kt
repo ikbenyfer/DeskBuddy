@@ -24,6 +24,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -64,6 +66,10 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
     private val _latencyMs = MutableStateFlow<Long?>(null)
     val latencyMs: StateFlow<Long?> = _latencyMs
     val actions = MutableStateFlow<List<JSONObject>>(emptyList())
+    /** Heeft de pc een Gemini-sleutel voor het stemgesprek? */
+    val voiceAvailable = MutableStateFlow(false)
+    /** Audio (PCM16, 24 kHz) van de pc voor de luidspreker. */
+    @Volatile var onAudio: ((ByteArray) -> Unit)? = null
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var generation = 0
@@ -175,6 +181,7 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
                         o.optJSONObject("status")?.let { _status.value = PcStatus.from(it) }
                         val arr = o.optJSONArray("actions")
                         actions.value = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getJSONObject(it) }
+                        voiceAvailable.value = o.optBoolean("voice", false)
                         _state.value = ConnState.CONNECTED
                         result.complete(true)
                         _events.tryEmit(o)
@@ -187,6 +194,10 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
                     }
                     else -> handleMessage(o)
                 }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (webSocket === ws) onAudio?.invoke(bytes.toByteArray())
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -249,6 +260,13 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
     }
 
     fun send(o: JSONObject): Boolean = ws?.send(o.toString()) ?: false
+
+    /** Microfoongeluid naar de pc. Bij een volle wachtrij (traag netwerk) laten we stukjes vallen. */
+    fun sendAudio(pcm: ByteArray): Boolean {
+        val s = ws ?: return false
+        if (s.queueSize() > 256 * 1024) return false
+        return s.send(pcm.toByteString())
+    }
 
     /** Stuurt een bericht en wacht op het antwoord met hetzelfde id. */
     suspend fun request(o: JSONObject, timeoutMs: Long = 10000): JSONObject? {

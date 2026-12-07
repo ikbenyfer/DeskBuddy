@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -55,6 +56,7 @@ val HUES = listOf(
 )
 
 private val VISOR = Color(0xFF050913)
+val SCREEN_BG = Color(0xFF000000)
 
 @Composable
 fun RobotFace(
@@ -69,6 +71,7 @@ fun RobotFace(
     background: Color = VISOR,
 ) {
     val minimal = style == FaceStyle.MINIMAL
+    val screen = style == FaceStyle.SCREEN
     val t = expression.target
     val sp = spring<Float>(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
     val eyeOpen by animateFloatAsState(t.eyeOpen, sp, label = "open")
@@ -87,7 +90,7 @@ fun RobotFace(
     // Minimaal: één vaste accentkleur, alleen grijs als de pc offline is.
     val target = if (minimal && accent != null) (if (t.hue == 4) HUES[4] else accent) else HUES[t.hue.coerceIn(0, HUES.lastIndex)]
     val color by animateColorAsState(target, tween(450), label = "color")
-    val lid = if (minimal) background else VISOR
+    val lid = if (minimal) background else if (screen) SCREEN_BG else VISOR
 
     // Knipperen
     val blink = remember { Animatable(0f) }
@@ -149,13 +152,17 @@ fun RobotFace(
         val scale = 1f + breathe
 
         withTransform({ scale(scale, scale, Offset(cx, cy)) }) {
-            if (!minimal) drawHead(left, top, headW, headH, color, dark, slow)
+            if (!minimal && !screen) drawHead(left, top, headW, headH, color, dark, slow)
             val vInset = headW * 0.075f
             val vl = left + vInset
             val vt = top + vInset
             val vw = headW - vInset * 2
             val vh = headH - vInset * 2
-            if (!minimal) {
+            if (screen) {
+                // Zwart scherm met dunne grijze rand, zoals een klein robot-display.
+                drawRoundRect(SCREEN_BG, Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.06f))
+                drawRoundRect(Color(0xFF3A3F47), Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.06f), style = Stroke(vw * 0.012f))
+            } else if (!minimal) {
                 drawRoundRect(VISOR, Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.28f))
                 // subtiele scanline-glans
                 drawRoundRect(
@@ -198,7 +205,9 @@ fun RobotFace(
             val talk = speakAmt * (0.22f + 0.33f * abs(sin(fast)) * (0.6f + 0.4f * sin(slow * 7)) + 0.35f * pulse.value)
             // Minimaal: mond alleen bij praten of een duidelijke lach/verbazing.
             val showMouth = !minimal || speakAmt > 0.05f || mouthCurve > 0.5f || mouthBase > 0.3f
-            if (showMouth) drawMouth(cx, vt + vh * 0.77f, vw * 0.26f * mouthW, vh, mouthCurve, (mouthBase + talk).coerceIn(0f, 1f), color, lid)
+            val mw = if (screen) vw * 0.075f * (0.6f + 0.4f * mouthW) + speakAmt * vw * 0.05f else vw * 0.26f * mouthW
+            val my = if (screen) vt + vh * 0.74f else vt + vh * 0.77f
+            if (showMouth) drawMouth(cx, my, mw, vh, mouthCurve * (if (screen) 0.5f else 1f), (mouthBase + talk).coerceIn(0f, 1f), color, lid)
         }
         drawExtras(expression.extra, cx, cy, left, top, headW, headH, color, slow, mid, level, measurer)
     }
@@ -240,9 +249,10 @@ private fun DrawScope.drawEye(
     val eh = h * open
     val l = cx - w / 2
     val t = cy - eh / 2
-    val corner = if (style == FaceStyle.CLASSIC || style == FaceStyle.MINIMAL) min(w, eh) / 2f else min(w, eh) * 0.32f
-    // Gloed (niet bij minimaal)
-    if (style != FaceStyle.MINIMAL) for (i in 3 downTo 1) {
+    val corner = if (style == FaceStyle.CLASSIC || style == FaceStyle.MINIMAL) min(w, eh) / 2f
+        else if (style == FaceStyle.SCREEN) min(w, eh) * 0.2f else min(w, eh) * 0.32f
+    // Gloed (niet bij minimaal / scherm)
+    if (style != FaceStyle.MINIMAL && style != FaceStyle.SCREEN) for (i in 3 downTo 1) {
         val g = w * 0.07f * i
         drawRoundRect(color.copy(alpha = 0.07f), Offset(l - g, t - g), Size(w + 2 * g, eh + 2 * g), CornerRadius(corner + g))
     }
@@ -257,6 +267,24 @@ private fun DrawScope.drawEye(
                 drawCircle(Color.White, r * 0.22f, pc + Offset(-r * 0.35f, -r * 0.35f))
             }
             FaceStyle.MINIMAL -> drawRoundRect(color, Offset(l, t), Size(w, eh), CornerRadius(corner))
+            FaceStyle.SCREEN -> {
+                // Display-ogen: lichter bovenaan, horizontale scanlijnen en een wit glimlichtje rechtsboven.
+                drawRoundRect(
+                    Brush.verticalGradient(listOf(lerp(color, Color.White, 0.25f), color, lerp(color, Color.Black, 0.18f)), t, t + eh),
+                    Offset(l, t), Size(w, eh), CornerRadius(corner),
+                )
+                val step = h / 9f
+                var y = t + step * 0.9f
+                while (y < t + eh - step * 0.3f) {
+                    drawLine(SCREEN_BG.copy(alpha = 0.55f), Offset(l, y), Offset(l + w, y), step * 0.28f)
+                    y += step
+                }
+                if (eh > h * 0.35f) {
+                    val s = w * 0.13f
+                    drawRoundRect(Color.White.copy(alpha = 0.9f), Offset(l + w * 0.7f, t + eh * 0.1f), Size(s, s), CornerRadius(s * 0.3f))
+                    drawRoundRect(Color.White.copy(alpha = 0.6f), Offset(l + w * 0.62f, t + eh * 0.1f + s * 1.3f), Size(s * 0.5f, s * 0.5f), CornerRadius(s * 0.15f))
+                }
+            }
             else -> {
                 drawRoundRect(color, Offset(l, t), Size(w, eh), CornerRadius(corner))
                 val r = w * 0.2f * pupilSize

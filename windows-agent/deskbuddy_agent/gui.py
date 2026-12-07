@@ -511,6 +511,7 @@ class AgentWindow:
         self.agent.config.update_ai(vals)
         for c in self.agent.clients:
             c.session.reset()
+        self.agent.call(self.agent.restart_voice)
         for k, e in self.ai_fields.items():
             if k.endswith("api_key"):
                 e.delete(0, "end")

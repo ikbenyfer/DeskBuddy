@@ -186,6 +186,7 @@ fun SettingsScreen(
             }
             item {
                 Section("Stem & spraak") {
+                    SwitchRow("Stemgesprek (Gemini Live)", "Praat via de microfoon van deze tablet; de pc denkt mee met Gemini en de stem komt uit de tablet. Tik op het gezicht om te dempen.", s.liveVoice) { v -> vm.prefs.update { it.copy(liveVoice = v) } }
                     SwitchRow("Wake word \"Hey DeskBuddy\"", "Luistert stil mee terwijl de app open is", s.wakeWord) { v -> vm.prefs.update { it.copy(wakeWord = v) } }
                     SwitchRow("Antwoorden uitspreken", null, s.speakReplies) { v -> vm.prefs.update { it.copy(speakReplies = v) } }
                     Text("Taal herkennen", Modifier.padding(top = 8.dp))

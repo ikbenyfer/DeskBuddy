@@ -66,12 +66,20 @@ class Client:
         self.confirms: Dict[str, asyncio.Future] = {}
         self.session = BrainSession()
         self.connected_at = time.time()
+        self.voice = None  # jarvis.live.VoiceSession zolang de tablet in stemmodus is
 
     async def send(self, msg: Dict[str, Any]) -> None:
         async with self.send_lock:
             try:
                 await self.ws.send(json.dumps(msg, ensure_ascii=False))
             except Exception:  # noqa: BLE001 - verbinding weg
+                pass
+
+    async def send_bytes(self, data: bytes) -> None:
+        async with self.send_lock:
+            try:
+                await self.ws.send(data)
+            except Exception:  # noqa: BLE001
                 pass
 
 
@@ -192,6 +200,9 @@ class Agent:
         except Exception as e:  # noqa: BLE001
             log.debug("Verbinding %s gesloten: %s", addr, e)
         finally:
+            if client.voice:
+                await client.voice.stop()
+                client.voice = None
             await self._stop_client(client, notify=False)
             if client in self.clients:
                 self.clients.remove(client)
@@ -244,12 +255,17 @@ class Agent:
         await client.send({"type": "auth_ok", "pc_name": self.config.get("pc_name"), "pc_id": self.config.get("pc_id"),
                            "version": VERSION, "paused": bool(self.config.get("paused")),
                            "ai_provider": self.config.ai().get("provider"),
+                           "voice": bool(self.config.ai().get("gemini_api_key")),
                            "actions": [a.describe() for a in actions.REGISTRY.values() if a.name not in disabled],
                            "status": MONITOR.snapshot()})
         self.emit("log", text="%s verbonden (%s)" % (client.name, client.addr), level="ok")
         self.emit("devices")
 
     async def dispatch(self, client: Client, raw) -> None:
+        if isinstance(raw, (bytes, bytearray)):
+            if client.voice:  # microfoongeluid van de tablet (PCM16, 16 kHz, mono)
+                client.voice.feed_audio(bytes(raw))
+            return
         try:
             msg = json.loads(raw)
         except (TypeError, ValueError):
@@ -270,6 +286,16 @@ class Agent:
             await self._stop_client(client, notify=False)
             self.emit("log", text="Noodstop vanaf %s" % client.name, level="warn")
             await client.send({"type": "stopped", "id": rid})
+        elif t == "voice_start":
+            await self.start_voice(client)
+        elif t == "voice_stop":
+            if client.voice:
+                await client.voice.stop()
+                client.voice = None
+            await client.send({"type": "voice_state", "state": "off", "message": ""})
+        elif t == "voice_text":
+            if client.voice:
+                await client.voice.send_text(str(msg.get("text", ""))[:2000])
         elif t == "reset_conversation":
             client.session.reset()
             await client.send({"type": "ok", "id": rid})
@@ -284,6 +310,7 @@ class Agent:
                 c.session.reset()
             self.emit("log", text="AI-instellingen gewijzigd door %s" % client.name, level="info")
             self.emit("ai_changed")
+            await self.restart_voice()
             await client.send({"type": "ai_config", "id": rid, "config": self.public_ai_config()})
         elif t == "list_ai_models":
             res = await self.loop.run_in_executor(None, self.ai_models, msg.get("provider") or "gemini")
@@ -300,6 +327,25 @@ class Agent:
             res = await self.loop.run_in_executor(self.executor, run_action, "get_time", {})
             await client.send({"type": "test_result", "id": rid, "ok": bool(res.get("ok")),
                                "ms": round((time.time() - t0) * 1000), "message": res.get("message")})
+
+    async def start_voice(self, client: Client) -> None:
+        from .jarvis.live import VoiceSession
+        if self.config.get("paused"):
+            await client.send({"type": "voice_state", "state": "error", "message": "DeskBuddy is gepauzeerd op de pc."})
+            return
+        if client.voice and client.voice.task and not client.voice.task.done():
+            await client.send({"type": "voice_state", "state": client.voice.state or "connecting", "message": ""})
+            return
+        client.voice = VoiceSession(self, client)
+        client.voice.start()
+
+    async def restart_voice(self) -> None:
+        """Na gewijzigde AI-instellingen: lopende stemgesprekken opnieuw opbouwen met de nieuwe sleutel/model."""
+        for c in list(self.clients):
+            if c.voice:
+                await c.voice.stop()
+                c.voice = None
+                await self.start_voice(c)
 
     def ai_models(self, provider: str) -> Dict[str, Any]:
         """Modellen die bij de opgeslagen sleutel horen (voor de keuzelijst in de app/GUI)."""

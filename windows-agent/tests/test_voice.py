@@ -1,0 +1,115 @@
+"""Stemmodus tegen een nagebootste Gemini Live-server: tablet-audio erin, audio + transcript + tool eruit."""
+import asyncio
+import base64
+import json
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["DESKBUDDY_HOME"] = tempfile.mkdtemp(prefix="dbvoice")
+
+from deskbuddy_agent import actions  # noqa: E402
+from deskbuddy_agent.brain import llm_gemini  # noqa: E402
+from deskbuddy_agent.config import Config  # noqa: E402
+from deskbuddy_agent.jarvis import live, memory  # noqa: E402
+
+actions.load_all()
+
+
+class FakeAgent:
+    def __init__(self):
+        self.config = Config()
+        self.config.update_ai({"gemini_api_key": "test", "gemini_model": "gemini-test-flash-live"})
+        self.tools = []
+
+    def emit(self, *a, **k):
+        pass
+
+    async def run_tool(self, client, rid, name, params):
+        self.tools.append((rid, name, params))
+        return {"ok": True, "message": "Volume 30"}
+
+
+class FakeClient:
+    name = "tablet"
+
+    def __init__(self):
+        self.msgs, self.audio = [], bytearray()
+
+    async def send(self, m):
+        self.msgs.append(m)
+
+    async def send_bytes(self, b):
+        self.audio += b
+
+
+def test_declarations_have_voice_tools_and_no_phone_memory():
+    names = {d["name"] for d in live.declarations([])}
+    assert {"save_memory", "search_answer", "look_at_screen", "set_volume"} <= names
+    assert "remember" not in names
+    assert "set_volume" not in {d["name"] for d in live.declarations(["set_volume"])}
+
+
+def test_voice_model_choice():
+    assert live.voice_model({"gemini_model": "gemini-3.1-flash-live-preview"}) == "gemini-3.1-flash-live-preview"
+    assert live.voice_model({"gemini_model": "gemini-2.5-flash"}) == live.DEFAULT_VOICE_MODEL
+    assert live.voice_model({"voice_model": "models/gemini-2.5-flash-native-audio-preview-12-2025"}).startswith("gemini-2.5")
+
+
+def test_voice_session_roundtrip():
+    from websockets.asyncio.server import serve
+    seen = {"setup": None, "audio": b"", "tool_resp": None}
+    pcm_out = bytes(range(256)) * 8
+
+    async def handler(ws):
+        seen["setup"] = json.loads(await ws.recv())["setup"]
+        await ws.send(json.dumps({"setupComplete": {}}).encode())
+        msg = json.loads(await ws.recv())
+        seen["audio"] = base64.b64decode(msg["realtimeInput"]["audio"]["data"])
+        assert msg["realtimeInput"]["audio"]["mimeType"] == "audio/pcm;rate=16000"
+        await ws.send(json.dumps({"serverContent": {"inputTranscription": {"text": "zet volume op 30"}}}))
+        await ws.send(json.dumps({"toolCall": {"functionCalls": [
+            {"id": "a", "name": "set_volume", "args": {"percent": 30}},
+            {"id": "b", "name": "save_memory", "args": {"category": "preferences", "key": "favorite_game", "value": "Minecraft"}},
+        ]}}))
+        seen["tool_resp"] = json.loads(await ws.recv())["toolResponse"]
+        await ws.send(json.dumps({"serverContent": {"modelTurn": {"parts": [
+            {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": base64.b64encode(pcm_out).decode()}}]},
+            "outputTranscription": {"text": "Volume staat op 30."}}}))
+        await ws.send(json.dumps({"serverContent": {"turnComplete": True}}))
+        await asyncio.sleep(1)
+
+    async def main():
+        async with serve(handler, "127.0.0.1", 0) as server:
+            llm_gemini.LIVE_WS = "ws://127.0.0.1:%d/live" % server.sockets[0].getsockname()[1]
+            agent, client = FakeAgent(), FakeClient()
+            vs = live.VoiceSession(agent, client)
+            vs.start()
+            for _ in range(50):
+                if vs.state == "listening":
+                    break
+                await asyncio.sleep(0.05)
+            vs.feed_audio(b"\x01\x02" * 320)
+            for _ in range(60):
+                if any(m["type"] == "voice_turn_done" for m in client.msgs):
+                    break
+                await asyncio.sleep(0.05)
+            await vs.stop()
+            return agent, client
+
+    agent, client = asyncio.run(main())
+    setup = seen["setup"]
+    assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
+    assert setup["model"] == "models/gemini-test-flash-live"
+    assert "inputAudioTranscription" in setup and "outputAudioTranscription" in setup
+    assert seen["audio"] == b"\x01\x02" * 320
+    assert agent.tools == [("voice", "set_volume", {"percent": 30})]
+    ids = [r["id"] for r in seen["tool_resp"]["functionResponses"]]
+    assert ids == ["a", "b"]
+    assert bytes(client.audio) == pcm_out
+    logs = [(m["who"], m["text"]) for m in client.msgs if m["type"] == "voice_log"]
+    assert logs == [("user", "zet volume op 30"), ("buddy", "Volume staat op 30.")]
+    states = [m["state"] for m in client.msgs if m["type"] == "voice_state"]
+    assert states[:2] == ["connecting", "listening"] and "thinking" in states and "speaking" in states
+    assert memory.load_memory()["preferences"]["favorite_game"]["value"] == "Minecraft"

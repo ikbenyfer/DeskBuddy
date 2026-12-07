@@ -61,6 +61,22 @@ Voorbeelden (Nederlands of Engels):
 - *"Vergrendel de pc"*, *"slaapstand"* (met bevestiging), *"zet de pc uit"* (met bevestiging)
 - Meerdere stappen: *"open Chrome en dan zet het volume op 20"*
 
+## Stemgesprek (Gemini Live)
+
+Vanaf 1.1.0 is de tablet alleen nog **gezicht, microfoon en luidspreker**:
+
+- Je praat via de microfoon van de tablet. Het geluid (PCM 16 kHz) gaat versleuteld naar de pc.
+- De pc praat met **Gemini Live** (native audio) en voert acties uit via de allowlist (met bevestiging op de tablet bij risicovolle acties).
+- De stem van Gemini (PCM 24 kHz) gaat terug en komt uit de tablet. Op de pc zelf hoor je niets.
+- Tik op het gezicht om te dempen; tik terwijl hij praat om hem te onderbreken.
+- Benodigd: provider **Gemini** met een API-key in de pc-agent en een Live-model (standaard `gemini-3.1-flash-live-preview`).
+- Uitzetten kan in de app: Instellingen → Stem & spraak → Stemgesprek.
+
+De stemlus, het langetermijngeheugen (`save_memory`), webzoeken via Google en "kijk naar mijn scherm" zijn
+gebaseerd op [Mark-XLVI](https://github.com/FatihMakes/Mark-XLVI) van FatihMakes (CC BY-NC 4.0, alleen
+persoonlijk/niet-commercieel gebruik). Wat bewust níet is overgenomen: tools die door AI gegenereerde code of
+shell-commando's uitvoeren (`code_helper`, `dev_agent`, `desktop`-exec).
+
 ## AI-brein instellen
 
 In de app: **Instellingen → AI-instellingen** (of in het pc-venster, **AI-brein**). Met **Testen** / **Verbinding testen** controleer je meteen of de sleutel en het model werken. De sleutels worden alleen op de pc opgeslagen.
@@ -111,5 +127,8 @@ Android: open `android/` in Android Studio, of `gradle -p android assembleReleas
 Nieuwe acties toevoegen: maak een functie met de `@action(...)`-decorator in `windows-agent/deskbuddy_agent/actions/` (naam, beschrijving, JSON-schema voor parameters, `risk="confirm"` voor iets risicovols). Hij verschijnt automatisch in de allowlist, in de app en bij de AI.
 
 ## Protocol (kort)
+
+Stemmodus: `voice_start` / `voice_stop` / `voice_text`; binaire frames = audio (tablet→pc PCM16 16 kHz, pc→tablet PCM16 24 kHz); de pc stuurt `voice_state`, `voice_log`, `voice_interrupt` en `voice_turn_done`.
+
 
 JSON-berichten over `wss://<pc>:47811`. Ontdekken via UDP-broadcast `DESKBUDDY_DISCOVER` op poort 47810. Na `pair` (met koppelcode) of `auth` (met token) kan de app `chat`, `action`, `confirm`, `stop`, `get_status` en `get/set_ai_config` sturen; de agent antwoordt met o.a. `say`, `action_started`, `action_done`, `confirm_required`, `reply` en elke 3 seconden `status`.

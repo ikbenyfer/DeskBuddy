@@ -8,6 +8,7 @@ import com.deskbuddy.app.data.Sender
 import com.deskbuddy.app.net.ConnState
 import com.deskbuddy.app.ui.robot.Expression
 import com.deskbuddy.app.voice.ListenMode
+import com.deskbuddy.app.voice.LiveAudio
 import com.deskbuddy.app.voice.Speaker
 import com.deskbuddy.app.voice.VoiceInput
 import kotlinx.coroutines.Job
@@ -29,6 +30,16 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     val connection = a.connection
     val speaker = a.speaker
     val voice = VoiceInput(app)
+    /** Stemgesprek: tablet-microfoon -> pc (Gemini Live) -> tablet-luidspreker. */
+    val live = LiveAudio { pcm -> connection.sendAudio(pcm) }
+    private val _voiceState = MutableStateFlow("off")
+    val voiceState: StateFlow<String> = _voiceState
+    private val _voiceMsg = MutableStateFlow("")
+    val voiceMsg: StateFlow<String> = _voiceMsg
+    private val _muted = MutableStateFlow(false)
+    val muted: StateFlow<Boolean> = _muted
+    private var voiceOn = false
+    @Volatile private var dropAudio = false
 
     private val _expression = MutableStateFlow(Expression.IDLE)
     val expression: StateFlow<Expression> = _expression
@@ -56,6 +67,18 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     private var foreground = true
 
     init {
+        connection.onAudio = { pcm -> if (!dropAudio) live.play(pcm) }
+        viewModelScope.launch { connection.state.collect { updateVoice() } }
+        viewModelScope.launch {
+            live.micLevel.collect { lvl ->
+                if (voiceOn && lvl > 0.18f) {
+                    lastInteraction = System.currentTimeMillis()
+                    if (_expression.value in listOf(Expression.IDLE, Expression.BORED, Expression.SLEEPY, Expression.SLEEPING, Expression.LISTENING)) {
+                        setExpression(Expression.LISTENING, revertMs = 1200)
+                    }
+                }
+            }
+        }
         voice.callback = object : VoiceInput.Callback {
             override fun onCommand(text: String, detectedLang: String?) {
                 if (awaitingVoiceConfirm && _confirm.value != null) {
@@ -117,7 +140,8 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
             prefs.settings.collectLatest { s ->
                 speaker.configure(s.ttsRate, s.ttsPitch)
                 voice.setLanguage(s.voiceLang)
-                voice.setWakeEnabled(s.wakeWord && micPermission && foreground)
+                voice.setWakeEnabled(s.wakeWord && micPermission && foreground && !s.liveVoice)
+                updateVoice()
             }
         }
         // Slaapmodus bij inactiviteit
@@ -127,7 +151,7 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
                 val idleFor = (System.currentTimeMillis() - lastInteraction) / 1000
                 val limit = prefs.settings.value.sleepAfterSec
                 val e = _expression.value
-                if (limit > 0 && idleFor > limit && !_busy.value && !speaker.speaking.value &&
+                if (limit > 0 && idleFor > limit && !_busy.value && !speaker.speaking.value && !live.playing.value &&
                     voice.mode.value != ListenMode.COMMAND && e in listOf(Expression.IDLE, Expression.BORED, Expression.SLEEPY)) {
                     _expression.value = if (idleFor > limit + 20) Expression.SLEEPING else Expression.SLEEPY
                 } else if (limit > 0 && idleFor > limit / 2 && e == Expression.IDLE && !_busy.value) {
@@ -142,14 +166,44 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onMicPermission(granted: Boolean) {
         micPermission = granted
-        voice.setWakeEnabled(prefs.settings.value.wakeWord && granted && foreground)
+        voice.setWakeEnabled(prefs.settings.value.wakeWord && granted && foreground && !prefs.settings.value.liveVoice)
+        updateVoice()
+    }
+
+    /** Stemgesprek aan zolang de app zichtbaar is, de pc verbonden is en we de microfoon mogen gebruiken. */
+    private fun updateVoice() {
+        val want = prefs.settings.value.liveVoice && foreground && micPermission &&
+            connection.state.value == ConnState.CONNECTED
+        if (want && !voiceOn) {
+            voiceOn = true
+            voice.stop(); voice.setWakeEnabled(false); speaker.stop()
+            dropAudio = false
+            live.muted = _muted.value
+            live.start()
+            _voiceState.value = "connecting"
+            connection.send(JSONObject().put("type", "voice_start"))
+        } else if (!want && voiceOn) {
+            voiceOn = false
+            live.stop()
+            if (connection.state.value == ConnState.CONNECTED) connection.send(JSONObject().put("type", "voice_stop"))
+            _voiceState.value = "off"
+        }
+    }
+
+    val voiceActive: Boolean get() = voiceOn
+
+    fun toggleMute() {
+        _muted.value = !_muted.value
+        live.muted = _muted.value
+        setExpression(if (_muted.value) Expression.SLEEPY else Expression.HAPPY, revertMs = if (_muted.value) 0 else 1200)
     }
 
     /** Wake word alleen luisteren terwijl de app zichtbaar is (Android staat geen achtergrond-microfoon toe zonder melding). */
     fun onForeground(visible: Boolean) {
         foreground = visible
         if (!visible) { voice.stop(); voice.setWakeEnabled(false) }
-        else voice.setWakeEnabled(prefs.settings.value.wakeWord && micPermission)
+        else voice.setWakeEnabled(prefs.settings.value.wakeWord && micPermission && !prefs.settings.value.liveVoice)
+        updateVoice()
     }
 
     fun touch() {
@@ -190,6 +244,15 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun faceTapped() {
         touch()
+        if (voiceOn) {
+            if (live.playing.value) {
+                // Onderbreken: stil en de rest van dit antwoord overslaan.
+                dropAudio = true
+                live.flush()
+                setExpression(Expression.WINK, revertMs = 900)
+            } else toggleMute()
+            return
+        }
         if (speaker.speaking.value) {
             speaker.stop() // onderbreken
             setExpression(Expression.WINK, revertMs = 1200)
@@ -288,8 +351,28 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------- Berichten van de pc ----------------
     private fun handleEvent(o: JSONObject) {
         val id = o.optString("id")
-        val mine = id.isNotEmpty() && id == currentId
+        val fromVoice = id == "voice"
+        val mine = (id.isNotEmpty() && id == currentId) || fromVoice
         when (o.optString("type")) {
+            "voice_state" -> {
+                val st = o.optString("state")
+                _voiceState.value = st
+                _voiceMsg.value = o.optString("message")
+                when (st) {
+                    "thinking" -> setExpression(Expression.THINKING)
+                    "speaking" -> { if (_expression.value == Expression.THINKING || _expression.value == Expression.WORKING) setExpression(Expression.IDLE) }
+                    "listening" -> { dropAudio = false; if (_expression.value == Expression.THINKING) setExpression(Expression.IDLE) }
+                    "error" -> setExpression(Expression.CONFUSED)
+                }
+            }
+            "voice_log" -> {
+                touch()
+                val who = if (o.optString("who") == "user") Sender.USER else Sender.BUDDY
+                history.add(who, o.optString("text"))
+                if (who == Sender.BUDDY) _bubble.value = o.optString("text")
+            }
+            "voice_interrupt" -> live.flush()
+            "voice_turn_done" -> dropAudio = false
             "thinking" -> if (mine) setExpression(Expression.THINKING)
             "say" -> if (mine) say(o.optString("text"), Expression.EXCITED)
             "action_started" -> if (mine) {
@@ -306,7 +389,7 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
             }
             "confirm_required" -> if (mine) {
                 _confirm.value = ConfirmRequest(o.optString("confirm_id"), o.optString("question"), o.optString("action"))
-                say(o.optString("question"), Expression.CURIOUS)
+                if (!fromVoice) say(o.optString("question"), Expression.CURIOUS)
                 _expression.value = Expression.CURIOUS
             }
             "reply" -> if (mine) {
@@ -391,6 +474,8 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     fun showToast(t: String) { _toast.value = t }
 
     override fun onCleared() {
+        live.stop()
+        connection.onAudio = null
         voice.destroy()
         super.onCleared()
     }

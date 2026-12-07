@@ -76,6 +76,77 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun MainScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () -> Unit, onHistory: () -> Unit, onDashboard: () -> Unit) {
+    val settings by vm.prefs.settings.collectAsState()
+    if (settings.liveVoice) VoiceFaceScreen(vm, dark, onSettings)
+    else ClassicMainScreen(vm, dark, onSettings)
+}
+
+/**
+ * Stemmodus: de tablet is alleen het gezicht, de microfoon en de luidspreker.
+ * Zwart scherm met het robotgezicht; tik op het gezicht = dempen / onderbreken.
+ */
+@Composable
+private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () -> Unit) {
+    val expression by vm.expression.collectAsState()
+    val playing by vm.live.playing.collectAsState()
+    val outLevel by vm.live.outLevel.collectAsState()
+    val micLevel by vm.live.micLevel.collectAsState()
+    val vState by vm.voiceState.collectAsState()
+    val vMsg by vm.voiceMsg.collectAsState()
+    val isMuted by vm.muted.collectAsState()
+    val confirm by vm.confirm.collectAsState()
+    val conn by vm.connection.state.collectAsState()
+    val pcName by vm.connection.pcName.collectAsState()
+    val settings by vm.prefs.settings.collectAsState()
+    val accent by animateColorAsState(Color(settings.accent.argb), tween(400), label = "accent")
+    val dim = Color(0xFF6B7280)
+
+    val status = when {
+        conn != ConnState.CONNECTED -> connLabel(conn, pcName)
+        !vm.micPermission -> "Geef DeskBuddy toegang tot de microfoon"
+        vState == "error" -> vMsg.ifBlank { "Stemgesprek werkt niet" }
+        vState == "connecting" || vState == "off" -> vMsg.ifBlank { "Verbinden…" }
+        isMuted -> "Gedempt — tik op mij om te praten"
+        else -> ""
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        RobotFace(
+            expression = expression, speaking = playing, micLevel = if (playing) outLevel else micLevel, wordPulse = 0,
+            style = settings.face, dark = true, accent = accent, background = Color.Black,
+            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    if (conn == ConnState.OFFLINE) vm.connection.reconnectNow()
+                    else if (conn == ConnState.UNPAIRED || conn == ConnState.CERT_CHANGED || conn == ConnState.NO_PC) onSettings()
+                    else vm.faceTapped()
+                },
+        )
+        IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(6.dp)) {
+            Icon(Icons.Outlined.Settings, "Instellingen", tint = dim.copy(alpha = 0.45f))
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            AnimatedVisibility(confirm != null, enter = fadeIn(), exit = fadeOut()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 32.dp)) {
+                    Text(confirm?.question ?: "", textAlign = TextAlign.Center, color = Color.White, fontSize = 18.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(32.dp), modifier = Modifier.padding(top = 6.dp)) {
+                        TextButton(onClick = { vm.answerConfirm(false) }) { Text("Nee", color = dim, fontSize = 18.sp) }
+                        TextButton(onClick = { vm.answerConfirm(true) }) { Text("Ja", color = accent, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+            AnimatedVisibility(status.isNotEmpty() && confirm == null, enter = fadeIn(), exit = fadeOut()) {
+                Text(status, color = dim, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 32.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClassicMainScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () -> Unit) {
     val expression by vm.expression.collectAsState()
     val speaking by vm.speaker.speaking.collectAsState()
     val level by vm.voice.level.collectAsState()

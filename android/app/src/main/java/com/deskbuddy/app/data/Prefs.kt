@@ -34,7 +34,7 @@ data class PcInfo(
 }
 
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
-enum class FaceStyle(val label: String) { MINIMAL("Minimaal"), NEON("Neon"), CLASSIC("Klassiek"), PIXEL("Pixel") }
+enum class FaceStyle(val label: String) { SCREEN("Scherm"), MINIMAL("Minimaal"), NEON("Neon"), CLASSIC("Klassiek"), PIXEL("Pixel") }
 
 /** Accentkleur van het gezicht (ARGB). */
 enum class Accent(val label: String, val argb: Long) {
@@ -45,7 +45,7 @@ enum class VoiceLang(val label: String) { AUTO("Automatisch"), NL("Nederlands"),
 
 data class Settings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
-    val face: FaceStyle = FaceStyle.MINIMAL,
+    val face: FaceStyle = FaceStyle.SCREEN,
     val accent: Accent = Accent.CYAN,
     val wakeWord: Boolean = false,
     val voiceLang: VoiceLang = VoiceLang.AUTO,
@@ -55,6 +55,8 @@ data class Settings(
     val floating: Boolean = false,
     val autoUpdate: Boolean = true,
     val sleepAfterSec: Int = 90,
+    /** Stemmodus: praten via de tablet-microfoon, Gemini Live op de pc, stem uit de tablet. */
+    val liveVoice: Boolean = true,
 )
 
 class Prefs(context: Context) {
@@ -98,7 +100,7 @@ class Prefs(context: Context) {
 
     private fun loadSettings(): Settings = Settings(
         theme = runCatching { ThemeMode.valueOf(sp.getString("theme", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM),
-        face = runCatching { FaceStyle.valueOf(sp.getString("face", "MINIMAL")!!) }.getOrDefault(FaceStyle.MINIMAL),
+        face = runCatching { FaceStyle.valueOf(sp.getString("face2", "SCREEN")!!) }.getOrDefault(FaceStyle.SCREEN),
         accent = runCatching { Accent.valueOf(sp.getString("accent", "CYAN")!!) }.getOrDefault(Accent.CYAN),
         wakeWord = sp.getBoolean("wake", false),
         voiceLang = runCatching { VoiceLang.valueOf(sp.getString("vlang", "AUTO")!!) }.getOrDefault(VoiceLang.AUTO),
@@ -108,16 +110,17 @@ class Prefs(context: Context) {
         floating = sp.getBoolean("floating", false),
         autoUpdate = sp.getBoolean("autoupdate", true),
         sleepAfterSec = sp.getInt("sleep_after", 90),
+        liveVoice = sp.getBoolean("live_voice", true),
     )
 
     fun update(transform: (Settings) -> Settings) {
         val s = transform(_settings.value)
         _settings.value = s
         sp.edit()
-            .putString("theme", s.theme.name).putString("face", s.face.name).putString("accent", s.accent.name).putBoolean("wake", s.wakeWord)
+            .putString("theme", s.theme.name).putString("face2", s.face.name).putString("accent", s.accent.name).putBoolean("wake", s.wakeWord)
             .putString("vlang", s.voiceLang.name).putFloat("rate", s.ttsRate).putFloat("pitch", s.ttsPitch)
             .putBoolean("speak", s.speakReplies).putBoolean("floating", s.floating)
-            .putBoolean("autoupdate", s.autoUpdate).putInt("sleep_after", s.sleepAfterSec)
+            .putBoolean("autoupdate", s.autoUpdate).putInt("sleep_after", s.sleepAfterSec).putBoolean("live_voice", s.liveVoice)
             .apply()
     }
 }
