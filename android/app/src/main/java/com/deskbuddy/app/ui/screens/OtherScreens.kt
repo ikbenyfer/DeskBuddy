@@ -390,8 +390,8 @@ fun DashboardScreen(vm: BuddyViewModel, onBack: () -> Unit) {
                         OutlinedButton(onClick = { vm.connection.reconnectNow() }) { Text("Nu opnieuw proberen") }
                     } else {
                         if (s.paused) Text("⏸ DeskBuddy is gepauzeerd op de pc", color = Warn)
-                        Meter("CPU", s.cpu / 100f, "%.0f%%".format(s.cpu), Cyan)
-                        Meter("RAM", s.ram / 100f, "%.1f / %.0f GB".format(s.ramUsed, s.ramTotal), NeonBlue)
+                        Meter("CPU", (s.cpu / 100).toFloat(), "%.0f%%".format(s.cpu), Cyan)
+                        Meter("RAM", (s.ram / 100).toFloat(), "%.1f / %.0f GB".format(s.ramUsed, s.ramTotal), NeonBlue)
                         if (s.diskTotal != null && s.diskFree != null) {
                             Meter("Schijf C:", (1 - s.diskFree / s.diskTotal).toFloat(), "%.0f GB vrij".format(s.diskFree), Ok)
                         }
