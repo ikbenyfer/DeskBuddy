@@ -75,6 +75,60 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
         }, "required": ["title", "text"]},
     },
     {
+        "name": "show_globe",
+        "description": "Shows a rotating 3D globe on the tablet that turns to a place and marks it. Use when the user "
+                       "asks where a country, continent, sea or far-away city is.",
+        "parameters": {"type": "object", "properties": {
+            "lat": {"type": "number", "description": "Latitude of the place"},
+            "lon": {"type": "number", "description": "Longitude of the place"},
+            "label": {"type": "string", "description": "Name to show, in the user's language"},
+            "fact": {"type": "string", "description": "Optional one-line fact to show"},
+        }, "required": ["lat", "lon", "label"]},
+    },
+    {
+        "name": "show_map",
+        "description": "Shows a street map (OpenStreetMap) of a place on the tablet with a marker. Use for cities, "
+                       "addresses, buildings, routes nearby: anything where a detailed map helps.",
+        "parameters": {"type": "object", "properties": {
+            "lat": {"type": "number"}, "lon": {"type": "number"},
+            "zoom": {"type": "integer", "description": "5 = country, 8 = region, 12 = city, 15 = neighbourhood, 17 = street"},
+            "label": {"type": "string"},
+        }, "required": ["lat", "lon", "label"]},
+    },
+    {
+        "name": "show_picture",
+        "description": "Shows a real picture on the tablet from Wikipedia / Wikimedia Commons. Use kind=photo to show what "
+                       "something looks like (animal, building, person, object) and kind=diagram for an explanation "
+                       "image (how something works, anatomy, cycles, physics). Use it often when explaining things.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "Search words in English, e.g. 'water cycle'"},
+            "query_nl": {"type": "string", "description": "The same subject as a Dutch Wikipedia title, e.g. 'Waterkringloop'"},
+            "kind": {"type": "string", "enum": ["photo", "diagram"]},
+            "caption": {"type": "string", "description": "Short caption in the user's language"},
+        }, "required": ["query", "kind"]},
+    },
+    {
+        "name": "generate_image",
+        "description": "Lets Gemini draw a new picture and shows it on the tablet. Use when the user asks to draw, "
+                       "make or imagine a picture, or when no real photo/diagram exists (fantasy, custom scenes). "
+                       "If drawing is not available, a matching real picture is shown instead.",
+        "parameters": {"type": "object", "properties": {
+            "prompt": {"type": "string", "description": "Detailed description of the picture, in English"},
+            "caption": {"type": "string", "description": "Short caption in the user's language"},
+            "fallback_query": {"type": "string", "description": "English search words for a real picture if drawing fails"},
+        }, "required": ["prompt"]},
+    },
+    {
+        "name": "show_diagram",
+        "description": "Draws a simple explanation scheme on the tablet in your pixel style: 2-6 short steps as a flow "
+                       "or a cycle. Use for processes, recipes, how-to steps, cause and effect.",
+        "parameters": {"type": "object", "properties": {
+            "title": {"type": "string"},
+            "steps": {"type": "array", "items": {"type": "string"}, "description": "2-6 very short steps (max 4 words each)"},
+            "layout": {"type": "string", "enum": ["flow", "cycle"]},
+        }, "required": ["title", "steps"]},
+    },
+    {
         "name": "look_at_screen",
         "description": "Takes a screenshot of the PC screen and shows it to you, so you can see and describe "
                        "what is on the screen or help with it.",
@@ -210,6 +264,59 @@ class VoiceSession:
         if state != self.state or message:
             self.state = state
             await self.client.send({"type": "voice_state", "state": state, "message": message, "model": self.model})
+
+    async def _visual(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        from . import visuals
+        loop = asyncio.get_running_loop()
+        label = str(args.get("label") or args.get("caption") or args.get("title") or "")[:60]
+        try:
+            if name == "show_globe":
+                await self._card({"kind": "globe", "lat": float(args["lat"]), "lon": float(args["lon"]),
+                                  "title": label, "text": str(args.get("fact") or "")[:140]})
+                return {"ok": True, "result": "The globe is shown on the tablet."}
+            if name == "show_diagram":
+                steps = [str(x)[:40] for x in (args.get("steps") or [])][:6]
+                if len(steps) < 2:
+                    return {"ok": False, "message": "Give at least 2 steps."}
+                await self._card({"kind": "diagram", "title": label, "steps": steps,
+                                  "layout": "cycle" if args.get("layout") == "cycle" else "flow"})
+                return {"ok": True, "result": "The diagram is shown on the tablet."}
+            if name == "generate_image":
+                prompt = str(args.get("prompt", ""))[:1000]
+                self.agent.emit("log", text="Plaatje tekenen: %s" % prompt[:80], level="run")
+                await self._state("thinking")
+                model = str(self.cfg.get("image_model") or "")
+                try:
+                    res = await loop.run_in_executor(None, visuals.generate_image, self.key, prompt, model)
+                    await self._card({"kind": "image", "title": label, "text": "", **res})
+                    return {"ok": True, "result": "The drawing is shown on the tablet."}
+                except visuals.VisualError as e:
+                    q = str(args.get("fallback_query") or prompt)[:120]
+                    try:
+                        res = await loop.run_in_executor(None, visuals.picture, q, "photo", "")
+                    except visuals.VisualError:
+                        return {"ok": False, "message": str(e)}
+                    await self._card({"kind": "image", "title": label or res["title"], "text": "", "image": res["image"],
+                                      "w": res["w"], "h": res["h"], "credit": res["credit"]})
+                    return {"ok": True, "result": "Drawing was not possible (%s). A real picture of '%s' is shown "
+                                                  "instead; tell the user briefly." % (str(e)[:120], res["title"])}
+            self.agent.emit("log", text="Plaatje zoeken: %s" % (args.get("query") or label), level="run")
+            if name == "show_map":
+                lat, lon = float(args["lat"]), float(args["lon"])
+                res = await loop.run_in_executor(None, visuals.osm_map, lat, lon, int(args.get("zoom") or 12))
+                await self._card({"kind": "image", "title": label, "text": "", **res})
+                return {"ok": True, "result": "The map is shown on the tablet."}
+            res = await loop.run_in_executor(None, visuals.picture, str(args.get("query", "")),
+                                             str(args.get("kind") or "photo"), str(args.get("query_nl") or ""))
+            caption = str(args.get("caption") or "") or res["title"]
+            await self._card({"kind": "image", "title": caption[:60], "text": "", "image": res["image"],
+                              "w": res["w"], "h": res["h"], "credit": res["credit"]})
+            return {"ok": True, "result": "Shown on the tablet: %s. %s" % (res["title"], res.get("text", ""))}
+        except (KeyError, ValueError, TypeError) as e:
+            return {"ok": False, "message": "Bad parameters: %s" % e}
+        except Exception as e:  # noqa: BLE001 - netwerk, geen plaatje gevonden
+            log.warning("Visual %s mislukt: %s", name, e)
+            return {"ok": False, "message": "Could not show it: %s" % str(e)[:150]}
 
     async def _card(self, card: Dict[str, Any]) -> None:
         await self.client.send({"type": "voice_card", "card": card})
@@ -412,6 +519,8 @@ class VoiceSession:
                 await self._card({"kind": "text", "icon": "info", "title": q[:40],
                                   "text": short[:260] + ("…" if len(short) > 260 else "")})
             return {"ok": ok, "result": text}
+        if name in ("show_globe", "show_map", "show_picture", "show_diagram", "generate_image"):
+            return await self._visual(name, args)
         if name == "show_on_tablet":
             await self._card({"kind": "text", "icon": str(args.get("icon") or "info"), "title": str(args.get("title", ""))[:40],
                               "text": str(args.get("text", ""))[:400], "mood": str(args.get("mood") or "")})

@@ -57,6 +57,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,6 +108,7 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
     val accent by animateColorAsState(Color(settings.accent.argb), tween(400), label = "accent")
     val dim = Color(0xFF6B7280)
     val card by vm.card.collectAsState()
+    var cardBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     // Kaartje erbij: gezicht schuift opzij (liggend) of omhoog (staand).
     val split by animateFloatAsState(if (card != null) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 260f), label = "split")
 
@@ -125,8 +129,10 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
                 else if (conn == ConnState.UNPAIRED || conn == ConnState.CERT_CHANGED || conn == ConnState.NO_PC) onSettings()
                 else vm.faceTapped()
             }
-        val faceW = if (landscape) maxWidth * (1f - 0.48f * split) else maxWidth
-        val faceH = if (landscape) maxHeight else maxHeight * (1f - 0.5f * split)
+        val big = card?.big ?: false
+        val cardFrac = if (big) 0.6f else 0.48f
+        val faceW = if (landscape) maxWidth * (1f - cardFrac * split) else maxWidth
+        val faceH = if (landscape) maxHeight else maxHeight * (1f - (if (big) 0.6f else 0.5f) * split)
         RobotFace(
             expression = expression, speaking = playing, micLevel = if (playing) outLevel else micLevel, wordPulse = 0,
             style = settings.face, dark = true, accent = accent, background = Color.Black,
@@ -135,17 +141,45 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
         val shownCard = card
         if (shownCard != null || split > 0.01f) {
             val cardMod = if (landscape)
-                Modifier.align(Alignment.CenterEnd).width(maxWidth * 0.48f).padding(end = 28.dp, start = 4.dp)
-            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 72.dp)
+                Modifier.align(Alignment.CenterEnd).width(maxWidth * cardFrac).heightIn(max = maxHeight - 40.dp)
+                    .padding(end = 64.dp, start = 40.dp)
+            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = maxHeight * 0.62f)
+                .padding(start = 56.dp, end = 56.dp, bottom = 40.dp)
             var lastCard by remember { mutableStateOf<com.deskbuddy.app.ui.robot.InfoCard?>(null) }
             if (shownCard != null) lastCard = shownCard
             lastCard?.let { c ->
                 com.deskbuddy.app.ui.robot.PixelCard(
                     c, accent,
-                    cardMod.graphicsLayer { alpha = split; scaleX = 0.85f + 0.15f * split; scaleY = 0.85f + 0.15f * split }
+                    cardMod.onGloballyPositioned { cardBounds = it.boundsInParent() }
+                        .graphicsLayer { alpha = split; scaleX = 0.85f + 0.15f * split; scaleY = 0.85f + 0.15f * split }
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.dismissCard() },
                 )
             }
+        }
+        // ---- Handen: rusten onder het gezicht en pakken het kaartje vast ----
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val handSize = if (big) 76.dp else 60.dp
+        val hs = with(density) { handSize.toPx() }
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val fw = with(density) { faceW.toPx() }
+        val fh = with(density) { faceH.toPx() }
+        val inf = rememberInfiniteTransition(label = "hands")
+        val bob by inf.animateFloat(0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(2600)), label = "bob")
+        val talkBob = if (playing) outLevel * hs * 0.15f else 0f
+        val b = cardBounds
+        for (side in listOf(-1, 1)) {
+            val restX = fw / 2f + side * fw * 0.3f - hs / 2f
+            val restY = minOf(fh * 0.86f, hPx - hs * 1.1f) + kotlin.math.sin(bob + side) * hs * 0.06f - talkBob
+            val holdX = if (b == null) restX else (if (side < 0) b.left - hs * 0.55f else b.right - hs * 0.45f)
+            val holdY = if (b == null) restY else b.center.y - hs / 2f + kotlin.math.sin(bob * 2 + side) * hs * 0.04f
+            val x = restX + (holdX - restX) * split
+            val y = restY + (holdY - restY) * split
+            com.deskbuddy.app.ui.robot.PixelHand(
+                accent, mirror = side > 0,
+                Modifier.offset { androidx.compose.ui.unit.IntOffset(x.toInt().coerceIn(0, (wPx - hs).toInt()), y.toInt()) }
+                    .size(handSize).graphicsLayer { rotationZ = side * (8f - 18f * split) },
+            )
         }
         IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(6.dp)) {
             Icon(Icons.Outlined.Settings, "Instellingen", tint = dim.copy(alpha = 0.45f))

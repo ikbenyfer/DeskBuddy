@@ -71,6 +71,11 @@ Vanaf 1.1.0 is de tablet alleen nog **gezicht, microfoon en luidspreker**:
 - Tik op het gezicht om te dempen; tik terwijl hij praat om hem te onderbreken.
 - Benodigd: provider **Gemini** met een API-key in de pc-agent en een Live-model (standaard `gemini-3.1-flash-live-preview`).
 - Uitzetten kan in de app: Instellingen → Stem & spraak → Stemgesprek.
+- Laten zien op de tablet (pixelstijl, de robot houdt het vast met zijn handen): weer, tijd, timer, volume, zoekresultaten,
+  een draaiende 3D-wereldbol (land: Natural Earth, publiek domein), straatkaarten (© OpenStreetMap-bijdragers),
+  foto's en uitlegplaatjes (Wikipedia / Wikimedia Commons) en zelfgetekende schema's.
+- Plaatjes laten tekenen door Gemini (`generate_image`) werkt alleen als je Gemini-sleutel beeld-quotum heeft
+  (op een gratis sleutel geeft Google 429); anders toont DeskBuddy een passend echt plaatje.
 
 De stemlus, het langetermijngeheugen (`save_memory`), webzoeken via Google en "kijk naar mijn scherm" zijn
 gebaseerd op [Mark-XLVI](https://github.com/FatihMakes/Mark-XLVI) van FatihMakes (CC BY-NC 4.0, alleen

@@ -9,6 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,8 +56,14 @@ data class InfoCard(
     val kind: String, val title: String, val text: String, val icon: String,
     val temp: Double?, val code: Int?, val min: Double?, val max: Double?, val rain: Int?, val wind: Double?,
     val days: List<Day>, val seconds: Int, val percent: Int?, val mood: String, val muted: Boolean,
+    val lat: Double? = null, val lon: Double? = null, val image: String = "", val imgW: Int = 0, val imgH: Int = 0,
+    val markerX: Float? = null, val markerY: Float? = null, val credit: String = "",
+    val steps: List<String> = emptyList(), val layout: String = "flow",
     val shownAt: Long = System.currentTimeMillis(),
 ) {
+    /** Grote kaartjes (plaatje, wereldbol, schema) krijgen meer ruimte en worden met de handen vastgehouden. */
+    val big: Boolean get() = kind == "image" || kind == "globe" || kind == "diagram"
+
     data class Day(val date: String, val code: Int?, val min: Double?, val max: Double?)
 
     companion object {
@@ -67,10 +76,16 @@ data class InfoCard(
                 val d = arr.getJSONObject(it)
                 Day(d.optString("date"), d.int("code"), d.dbl("min"), d.dbl("max"))
             }
+            val mk = o.optJSONArray("marker")
+            val st = o.optJSONArray("steps")
             return InfoCard(
                 o.optString("kind", "text"), o.optString("title"), o.optString("text"), o.optString("icon", "info"),
                 o.dbl("temp"), o.int("code"), o.dbl("min"), o.dbl("max"), o.int("rain"), o.dbl("wind"),
                 days, o.optInt("seconds", 0), o.int("percent"), o.optString("mood"), o.optBoolean("muted"),
+                lat = o.dbl("lat"), lon = o.dbl("lon"), image = o.optString("image"), imgW = o.optInt("w"), imgH = o.optInt("h"),
+                markerX = mk?.optDouble(0)?.toFloat(), markerY = mk?.optDouble(1)?.toFloat(), credit = o.optString("credit"),
+                steps = if (st == null) emptyList() else (0 until st.length()).map { st.optString(it) },
+                layout = o.optString("layout", "flow"),
             )
         }
     }
@@ -79,6 +94,8 @@ data class InfoCard(
     val lifetimeMs: Long get() = when (kind) {
         "timer" -> seconds * 1000L + 8000L
         "weather" -> 25_000L
+        "image", "globe" -> 40_000L
+        "diagram" -> 35_000L
         "text" -> 20_000L + text.length * 40L
         else -> 9_000L
     }
@@ -227,6 +244,9 @@ fun PixelCard(card: InfoCard, accent: Color, modifier: Modifier = Modifier) {
             "time" -> TimeBody(card, accent, dim)
             "timer" -> TimerBody(card, accent, dim)
             "volume" -> LevelBody(card, accent, dim)
+            "globe" -> GlobeBody(card, accent, dim)
+            "image" -> ImageBody(card, accent, dim)
+            "diagram" -> DiagramBody(card, accent, dim)
             else -> TextBody(card, accent, dim)
         }
     }
@@ -357,5 +377,170 @@ private fun TextBody(c: InfoCard, accent: Color, dim: Color) {
         }
         Spacer(Modifier.height(12.dp))
         PText(c.text.take(shown) + if (shown < c.text.length) "█" else "", accent.copy(alpha = 0.9f), 17.sp, bold = false, maxLines = 12)
+    }
+}
+
+
+// ---------------------------------------------------------------- wereldbol, plaatje, schema
+@Composable
+private fun GlobeBody(c: InfoCard, accent: Color, dim: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+        PixelGlobe(c.lat ?: 0.0, c.lon ?: 0.0, accent, Modifier.fillMaxWidth().aspectRatio(1f).padding(4.dp), key = c.shownAt)
+        Spacer(Modifier.height(10.dp))
+        PText(c.title.uppercase(), accent, 24.sp, align = TextAlign.Center)
+        if (c.text.isNotBlank()) PText(c.text, dim, 15.sp, bold = false, maxLines = 3, align = TextAlign.Center)
+    }
+}
+
+/** Plaatje met een pixel-onthulling: eerst grove blokken, dan steeds scherper. */
+@Composable
+private fun ImageBody(c: InfoCard, accent: Color, dim: Color) {
+    val frames = remember(c.shownAt) {
+        runCatching {
+            val bytes = android.util.Base64.decode(c.image, android.util.Base64.DEFAULT)
+            val full = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            listOf(40, 20, 10, 5).map { f ->
+                android.graphics.Bitmap.createScaledBitmap(full, maxOf(1, full.width / f), maxOf(1, full.height / f), true).asImageBitmap()
+            } + full.asImageBitmap()
+        }.getOrNull()
+    }
+    var step by remember(c.shownAt) { mutableIntStateOf(0) }
+    LaunchedEffect(c.shownAt) { for (i in 0..4) { step = i; delay(110) } }
+    val ratio = if (c.imgW > 0 && c.imgH > 0) c.imgW / c.imgH.toFloat() else 4f / 3f
+    Column(Modifier.fillMaxWidth()) {
+        if (c.title.isNotBlank()) {
+            PText(c.title.uppercase(), accent, 18.sp, maxLines = 2)
+            Spacer(Modifier.height(10.dp))
+        }
+        Box(Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.5f, 2.2f))) {
+            if (frames != null) {
+                androidx.compose.foundation.Image(
+                    frames[step.coerceIn(0, frames.lastIndex)], c.title, Modifier.matchParentSize(),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    filterQuality = if (step < frames.lastIndex) androidx.compose.ui.graphics.FilterQuality.None
+                    else androidx.compose.ui.graphics.FilterQuality.Medium,
+                )
+            } else PText("(plaatje kon niet laden)", dim, 14.sp)
+            if (c.markerX != null && c.markerY != null && step >= 4) MapMarker(c.markerX, c.markerY)
+        }
+        if (c.credit.isNotBlank()) PText(c.credit, dim, 11.sp, bold = false, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+@Composable
+private fun BoxScope.MapMarker(fx: Float, fy: Float) {
+    val inf = rememberInfiniteTransition(label = "marker")
+    val t by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "t")
+    Canvas(Modifier.matchParentSize()) {
+        val p = Offset(size.width * fx, size.height * fy)
+        val u = size.minDimension / 60f
+        drawCircle(Color(0xFFEF4444).copy(alpha = 1f - t), u * (1.5f + t * 5f), p, style = androidx.compose.ui.graphics.drawscope.Stroke(u * 0.6f))
+        // pixel-speld
+        val pin = listOf(".###.", "#####", "##o##", "#####", ".###.", "..#..", "..#..")
+        for (y in pin.indices) for (x in pin[y].indices) {
+            val ch = pin[y][x]
+            if (ch == '.') continue
+            drawRect(if (ch == 'o') Color.White else Color(0xFFEF4444),
+                Offset(p.x + (x - 2.5f) * u, p.y + (y - 7f) * u), Size(u, u))
+        }
+    }
+}
+
+@Composable
+private fun DiagramBody(c: InfoCard, accent: Color, dim: Color) {
+    var shown by remember(c.shownAt) { mutableIntStateOf(0) }
+    LaunchedEffect(c.shownAt) { for (i in 1..c.steps.size) { shown = i; delay(450) } }
+    Column(Modifier.fillMaxWidth()) {
+        PText(c.title.uppercase(), accent, 20.sp, maxLines = 2)
+        Spacer(Modifier.height(12.dp))
+        if (c.layout == "cycle" && c.steps.size >= 3) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1.15f)) {
+                val n = c.steps.size
+                Canvas(Modifier.matchParentSize()) {
+                    val cx = size.width / 2; val cy = size.height / 2
+                    val r = minOf(cx, cy) * 0.62f
+                    val u = 4.dp.toPx()
+                    // gestippelde pixel-cirkel met pijlpunten
+                    for (k in 0 until 72) {
+                        val a = (k / 72f) * 2 * Math.PI
+                        drawRect(accent.copy(alpha = 0.45f), Offset(cx + r * kotlin.math.cos(a).toFloat() - u / 2, cy + r * kotlin.math.sin(a).toFloat() - u / 2), Size(u * 0.8f, u * 0.8f))
+                    }
+                    for (i in 0 until n) {
+                        val a = ((i + 0.5) / n) * 2 * Math.PI - Math.PI / 2
+                        val ax = cx + r * kotlin.math.cos(a).toFloat(); val ay = cy + r * kotlin.math.sin(a).toFloat()
+                        drawRect(accent, Offset(ax - u, ay - u), Size(u * 2, u * 2))
+                    }
+                }
+                androidx.compose.ui.layout.Layout(content = {
+                    c.steps.forEachIndexed { i, st -> StepBox(i + 1, st, accent, i < shown) }
+                }, modifier = Modifier.matchParentSize()) { ms, cons ->
+                    val placeables = ms.map { it.measure(cons.copy(minWidth = 0, minHeight = 0, maxWidth = (cons.maxWidth * 0.42f).toInt())) }
+                    layout(cons.maxWidth, cons.maxHeight) {
+                        val cx = cons.maxWidth / 2f; val cy = cons.maxHeight / 2f
+                        val r = minOf(cx, cy) * 0.62f
+                        placeables.forEachIndexed { i, pl ->
+                            val a = (i.toDouble() / n) * 2 * Math.PI - Math.PI / 2
+                            pl.place((cx + r * kotlin.math.cos(a) - pl.width / 2).toInt(), (cy + r * kotlin.math.sin(a) - pl.height / 2).toInt())
+                        }
+                    }
+                }
+            }
+        } else {
+            c.steps.forEachIndexed { i, st ->
+                StepBox(i + 1, st, accent, i < shown)
+                if (i < c.steps.lastIndex) PText("  ▼", if (i + 1 < shown) dim else Color.Transparent, 16.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepBox(n: Int, text: String, accent: Color, visible: Boolean) {
+    val a = if (visible) 1f else 0f
+    Row(
+        Modifier.drawBehind {
+            val p = 3.dp.toPx()
+            drawRect(Color.Black.copy(alpha = a))
+            drawRect(accent.copy(alpha = a), Offset(p, 0f), Size(size.width - 2 * p, p))
+            drawRect(accent.copy(alpha = a), Offset(p, size.height - p), Size(size.width - 2 * p, p))
+            drawRect(accent.copy(alpha = a), Offset(0f, p), Size(p, size.height - 2 * p))
+            drawRect(accent.copy(alpha = a), Offset(size.width - p, p), Size(p, size.height - 2 * p))
+        }.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PText("$n", accent.copy(alpha = a), 18.sp)
+        Spacer(Modifier.width(10.dp))
+        PText(text, accent.copy(alpha = 0.9f * a), 16.sp, bold = false, maxLines = 2)
+    }
+}
+
+// ---------------------------------------------------------------- handen
+private val HAND = listOf(
+    "..##.##.##..",
+    ".#oo#oo#oo#.",
+    ".#oo#oo#oo#.",
+    ".#oo#oo#oo##",
+    ".#oooooooo#o#",
+    "##oooooooo#o#",
+    "#o#ooooooo#o#",
+    "#oo#ooooooo#.",
+    ".#oo#oooooo#.",
+    "..#ooooooo#..",
+    "...#######...",
+    "...#++++#....",
+)
+
+/** Pixelhand van de robot (rechterhand gespiegeld). */
+@Composable
+fun PixelHand(color: Color, mirror: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val px = size.width / 13f
+        for (y in HAND.indices) for (x in HAND[y].indices) {
+            val ch = HAND[y][x]
+            if (ch == '.') continue
+            val c = when (ch) { '#' -> color; 'o' -> Color.Black; else -> color.copy(alpha = 0.5f) }
+            val xx = if (mirror) 12 - x else x
+            drawRect(c, Offset(xx * px, y * px), Size(px * 0.95f, px * 0.95f))
+        }
     }
 }

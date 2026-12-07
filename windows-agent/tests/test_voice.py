@@ -126,3 +126,17 @@ def test_cards_for_tools():
     assert live.make_card("weather", {}, {"ok": False, "message": "geen internet"}) is None
     assert live.make_card("open_app", {"name": "x"}, {"ok": True, "message": "ok"}) is None
     assert "show_on_tablet" in {d["name"] for d in live.declarations([])}
+
+
+def test_visual_helpers():
+    import io
+    from PIL import Image
+    from deskbuddy_agent.jarvis import visuals
+    buf = io.BytesIO()
+    Image.new("RGBA", (2000, 1000), (255, 0, 0, 128)).save(buf, "PNG")
+    b64, w, h = visuals.to_jpeg_b64(buf.getvalue())
+    assert (w, h) == (960, 480) and len(base64.b64decode(b64)) > 100
+    x, y = visuals._tile_xy(0.0, 0.0, 1)
+    assert abs(x - 1) < 1e-9 and abs(y - 1) < 1e-9
+    names = {d["name"] for d in live.declarations([])}
+    assert {"show_globe", "show_map", "show_picture", "show_diagram", "generate_image"} <= names
