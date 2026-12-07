@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+windows-agent/build/
+windows-agent/dist/
+windows-agent/*.spec
+windows-agent/tests/.client_state.json
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.keystore
+*.p12
+*.jks
+.idea/

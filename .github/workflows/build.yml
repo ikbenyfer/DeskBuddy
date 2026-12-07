@@ -1,0 +1,102 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Keystore
+        env:
+          KS_B64: ${{ secrets.DESKBUDDY_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "DESKBUDDY_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Geen DESKBUDDY_KEYSTORE_B64 secret: APK wordt met debug-sleutel getekend"
+          fi
+      - name: Build APK
+        env:
+          DESKBUDDY_KEYSTORE_PASS: ${{ secrets.DESKBUDDY_KEYSTORE_PASS }}
+          DESKBUDDY_KEY_ALIAS: ${{ secrets.DESKBUDDY_KEY_ALIAS }}
+        run: gradle -p android --no-daemon assembleRelease
+      - name: Rename
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/*.apk "out/DeskBuddy-$(cat VERSION).apk"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: out/*.apk
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+      - name: Tests
+        run: python -m pytest -q tests
+      - name: Portable exe
+        run: python build_exe.py
+      - name: Smoke test exe
+        shell: pwsh
+        run: |
+          $env:DESKBUDDY_HOME = "$env:RUNNER_TEMP\dbhome"
+          $p = Start-Process -FilePath dist\DeskBuddyAgent-portable.exe -ArgumentList "--selftest","$env:RUNNER_TEMP\selftest.json" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\selftest.json"
+          if ($p.ExitCode -ne 0) { throw "selftest faalde (exit $($p.ExitCode))" }
+      - name: Installer
+        shell: pwsh
+        run: |
+          $v = Get-Content ..\VERSION -Raw
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($v.Trim())" installer\DeskBuddyAgent.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-agent
+          path: |
+            windows-agent/dist/DeskBuddyAgent-portable.exe
+            windows-agent/dist/DeskBuddyAgent-setup.exe
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v$(cat VERSION)"
+          gh release delete "$V" -y --cleanup-tag || true
+          gh release create "$V" --title "DeskBuddy $V" --notes "Android-app (APK), Windows-agent als portable exe en als installer. Build ${GITHUB_SHA::7}." \
+            art/android-apk/*.apk art/windows-agent/DeskBuddyAgent-portable.exe art/windows-agent/DeskBuddyAgent-setup.exe
