@@ -76,6 +76,9 @@ def make_provider(ai_cfg: Dict[str, Any]):
     if p == "anthropic" and ai_cfg.get("anthropic_api_key"):
         from .llm_anthropic import AnthropicBrain
         return AnthropicBrain(ai_cfg)
+    if p == "gemini" and ai_cfg.get("gemini_api_key"):
+        from .llm_gemini import GeminiBrain
+        return GeminiBrain(ai_cfg)
     if p == "openai" and ai_cfg.get("openai_base_url"):
         from .llm_openai import OpenAIBrain
         return OpenAIBrain(ai_cfg)

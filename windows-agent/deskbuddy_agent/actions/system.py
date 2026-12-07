@@ -101,9 +101,14 @@ def sleep_pc():
     return result(True, "Welterusten! Je pc gaat over twee seconden in slaapstand.")
 
 
+def _shutdown_question(mode: str) -> str:
+    what = "afsluiten" if mode == "shutdown" else "opnieuw opstarten"
+    return "Weet je zeker dat ik je pc moet %s? Niet-opgeslagen werk kan verloren gaan." % what
+
+
 @action("shutdown_pc", "Sluit Windows af of herstart, met 30 seconden vertraging (te annuleren).",
         {"mode": {"type": "string", "enum": ["shutdown", "restart"]}}, ["mode"], risk="confirm", category="systeem",
-        confirm_text="Weet je zeker dat ik je pc moet {mode}? Niet-opgeslagen werk kan verloren gaan.")
+        confirm_check=_shutdown_question)
 def shutdown_pc(mode: str):
     flag = "/s" if mode == "shutdown" else "/r"
     r = subprocess.run(["shutdown", flag, "/t", "30", "/c", "DeskBuddy: over 30 seconden"],

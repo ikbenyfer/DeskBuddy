@@ -28,10 +28,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "devices": {},          # device_id -> {name, token_hash, paired_at, last_seen}
     "disabled_actions": [],  # allowlist: acties die de gebruiker heeft uitgezet
     "ai": {
-        "provider": "offline",     # offline | anthropic | openai
+        "provider": "offline",     # offline | anthropic | gemini | openai
         "anthropic_api_key": "",
         "anthropic_model": "claude-opus-5-5",
         "anthropic_effort": "low",
+        "gemini_api_key": "",
+        "gemini_model": "gemini-3.1-flash-live-preview",
         "openai_base_url": "http://localhost:11434/v1",
         "openai_api_key": "",
         "openai_model": "llama3.1",

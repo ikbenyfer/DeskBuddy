@@ -65,6 +65,7 @@ import java.util.Date
 import java.util.Locale
 
 // ======================================================= AI-instellingen
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiSettingsScreen(vm: BuddyViewModel, onBack: () -> Unit) {
     val conn by vm.connection.state.collectAsState()
@@ -77,6 +78,10 @@ fun AiSettingsScreen(vm: BuddyViewModel, onBack: () -> Unit) {
     var oUrl by remember { mutableStateOf("http://localhost:11434/v1") }
     var oKey by remember { mutableStateOf("") }
     var oModel by remember { mutableStateOf("llama3.1") }
+    var gKey by remember { mutableStateOf("") }
+    var gModel by remember { mutableStateOf("gemini-3.1-flash-live-preview") }
+    var gModels by remember { mutableStateOf<List<Pair<String, Boolean>>>(emptyList()) }
+    var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
 
     fun load(o: JSONObject) {
@@ -86,6 +91,7 @@ fun AiSettingsScreen(vm: BuddyViewModel, onBack: () -> Unit) {
         aEffort = o.optString("anthropic_effort", aEffort)
         oUrl = o.optString("openai_base_url", oUrl)
         oModel = o.optString("openai_model", oModel)
+        gModel = o.optString("gemini_model", gModel)
     }
     LaunchedEffect(conn) {
         if (conn == ConnState.CONNECTED) {
@@ -105,7 +111,7 @@ fun AiSettingsScreen(vm: BuddyViewModel, onBack: () -> Unit) {
                     Text("Het brein dat jouw zinnen begrijpt en acties plant. Vaste opdrachten werken altijd, ook offline.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
-                        listOf("offline" to "Offline", "anthropic" to "Claude", "openai" to "Lokaal / OpenAI").forEach { (k, l) ->
+                        listOf("offline" to "Offline", "gemini" to "Gemini", "anthropic" to "Claude", "openai" to "Lokaal").forEach { (k, l) ->
                             FilterChip(selected = provider == k, onClick = { provider = k }, label = { Text(l) })
                         }
                     }
@@ -127,6 +133,41 @@ fun AiSettingsScreen(vm: BuddyViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (provider == "gemini") item {
+                Section("Google Gemini") {
+                    OutlinedTextField(gKey, { gKey = it.trim() }, label = {
+                        Text(if (cfg?.optBoolean("has_gemini_api_key") == true) "API-key (opgeslagen — leeg laten om te houden)" else "Gemini API-key")
+                    }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(gModel, { gModel = it.trim() }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                        OutlinedButton(onClick = {
+                            status = "Modellen ophalen…"
+                            scope.launch {
+                                if (gKey.isNotBlank()) vm.connection.request(JSONObject().put("type", "set_ai_config")
+                                    .put("config", JSONObject().put("gemini_api_key", gKey)))
+                                val r = vm.connection.request(JSONObject().put("type", "list_ai_models").put("provider", "gemini"), 20000)
+                                val arr = r?.optJSONArray("models")
+                                if (r?.optBoolean("ok") == true && arr != null) {
+                                    gModels = (0 until arr.length()).map { arr.getJSONObject(it) }.map { it.optString("name") to it.optBoolean("live") }
+                                    status = "${gModels.size} modellen, ${gModels.count { it.second }} Live. Tik er een aan."
+                                } else status = "✗ " + (r?.optString("message")?.ifBlank { null } ?: "Ophalen mislukt")
+                            }
+                        }) { Text("Modellen ophalen") }
+                    }
+                    if (gModels.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            gModels.take(24).forEach { (name, live) ->
+                                FilterChip(selected = gModel == name, onClick = { gModel = name },
+                                    label = { Text(if (live) "$name ⚡" else name, style = MaterialTheme.typography.labelSmall) })
+                            }
+                        }
+                    }
+                    Text("⚡ = Gemini Live API (realtime). DeskBuddy gebruikt de tekst van het antwoord; je telefoon spreekt het zelf uit. " +
+                        "Een sleutel maak je gratis op aistudio.google.com.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
+            }
             if (provider == "openai") item {
                 Section("OpenAI-compatibel / lokaal model") {
                     Text("Bijv. Ollama (http://localhost:11434/v1), LM Studio (http://localhost:1234/v1) of een andere API.",
@@ -142,16 +183,26 @@ fun AiSettingsScreen(vm: BuddyViewModel, onBack: () -> Unit) {
                     Button(onClick = {
                         status = "Opslaan…"
                         val c = JSONObject().put("provider", provider).put("anthropic_model", aModel).put("anthropic_effort", aEffort)
-                            .put("openai_base_url", oUrl).put("openai_model", oModel)
+                            .put("openai_base_url", oUrl).put("openai_model", oModel).put("gemini_model", gModel)
                         if (aKey.isNotBlank()) c.put("anthropic_api_key", aKey)
+                        if (gKey.isNotBlank()) c.put("gemini_api_key", gKey)
                         if (oKey.isNotBlank()) c.put("openai_api_key", oKey)
                         scope.launch {
                             val r = vm.connection.request(JSONObject().put("type", "set_ai_config").put("config", c))
-                            status = if (r?.optJSONObject("config") != null) { load(r.getJSONObject("config")); aKey = ""; oKey = ""; "✓ Opgeslagen op de pc" } else "✗ Opslaan mislukt"
+                            status = if (r?.optJSONObject("config") != null) { load(r.getJSONObject("config")); aKey = ""; oKey = ""; gKey = ""; "✓ Opgeslagen op de pc" } else "✗ Opslaan mislukt"
                         }
                     }) { Text("Opslaan") }
                     Spacer(Modifier.width(12.dp))
-                    OutlinedButton(onClick = {
+                    OutlinedButton(enabled = !testing, onClick = {
+                        testing = true; status = "Testen…"
+                        scope.launch {
+                            val r = vm.connection.request(JSONObject().put("type", "test_ai"), 25000)
+                            status = if (r == null) "✗ Geen antwoord van de pc" else (if (r.optBoolean("ok")) "✓ " else "✗ ") + r.optString("message")
+                            testing = false
+                        }
+                    }) { Text("Testen") }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = {
                         scope.launch { vm.connection.request(JSONObject().put("type", "reset_conversation")); status = "Gesprek gewist" }
                     }) { Text("Nieuw gesprek") }
                 }

@@ -1,8 +1,11 @@
+@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+
 package com.deskbuddy.app.ui.screens
 
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -28,12 +31,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.deskbuddy.app.net.ConnState
 import com.deskbuddy.app.ui.Bad
+import com.deskbuddy.app.ui.Cyan
+import com.deskbuddy.app.ui.NeonBlue
 import com.deskbuddy.app.ui.Ok
 import com.deskbuddy.app.ui.Warn
 
@@ -41,24 +50,34 @@ import com.deskbuddy.app.ui.Warn
 @Composable
 fun SubTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
     TopAppBar(
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
+        title = {
+            Text(title, fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.titleLarge.copy(brush = Brush.horizontalGradient(listOf(Cyan, NeonBlue))))
+        },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Terug") } },
         actions = { actions() },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
     )
 }
 
 @Composable
 fun Section(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp,
+    val shape = RoundedCornerShape(24.dp)
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp).clip(shape)
+            .background(if (dark) Color(0xCC0F1830) else Color.White)
+            .border(1.dp, Brush.linearGradient(listOf(Cyan.copy(alpha = 0.35f), Color.Transparent, NeonBlue.copy(alpha = 0.2f))), shape)
+            .padding(18.dp),
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.size(8.dp))
-            content()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 4.dp, height = 16.dp).clip(RoundedCornerShape(2.dp))
+                .background(Brush.verticalGradient(listOf(Cyan, NeonBlue))))
+            Spacer(Modifier.width(10.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
         }
+        Spacer(Modifier.size(10.dp))
+        content()
     }
 }
 

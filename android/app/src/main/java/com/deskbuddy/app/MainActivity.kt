@@ -33,6 +33,8 @@ import androidx.lifecycle.lifecycleScope
 import com.deskbuddy.app.net.PairRequest
 import com.deskbuddy.app.net.PairUri
 import com.deskbuddy.app.overlay.FloatingBuddyService
+import com.deskbuddy.app.ui.AuroraBackground
+import com.deskbuddy.app.ui.Cyan
 import com.deskbuddy.app.ui.DeskBuddyTheme
 import com.deskbuddy.app.ui.isDark
 import com.deskbuddy.app.ui.screens.AiSettingsScreen
@@ -100,6 +102,7 @@ class MainActivity : ComponentActivity() {
             DeskBuddyTheme(dark) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val back = { screen = Screen.MAIN }
+                    if (screen != Screen.MAIN) AuroraBackground(Cyan.copy(alpha = 0.6f), dark)
                     when (screen) {
                         Screen.MAIN -> MainScreen(vm, dark,
                             onSettings = { screen = Screen.SETTINGS },

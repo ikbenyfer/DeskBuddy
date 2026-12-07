@@ -9,7 +9,7 @@ import queue
 import socket
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import psutil
 
@@ -277,7 +277,7 @@ class Agent:
             await client.send({"type": "ai_config", "id": rid, "config": self.public_ai_config()})
         elif t == "set_ai_config":
             vals = {k: v for k, v in (msg.get("config") or {}).items() if not (k.endswith("api_key") and not v)}
-            if vals.get("provider") not in (None, "offline", "anthropic", "openai"):
+            if vals.get("provider") not in (None, "offline", "anthropic", "gemini", "openai"):
                 vals.pop("provider")
             self.config.update_ai(vals)
             for c in self.clients:
@@ -285,6 +285,12 @@ class Agent:
             self.emit("log", text="AI-instellingen gewijzigd door %s" % client.name, level="info")
             self.emit("ai_changed")
             await client.send({"type": "ai_config", "id": rid, "config": self.public_ai_config()})
+        elif t == "list_ai_models":
+            res = await self.loop.run_in_executor(None, self.ai_models, msg.get("provider") or "gemini")
+            await client.send({"type": "ai_models", "id": rid, **res})
+        elif t == "test_ai":
+            ok, text = await self.loop.run_in_executor(None, self.test_ai)
+            await client.send({"type": "ai_test", "id": rid, "ok": ok, "message": text})
         elif t == "get_status":
             await client.send({"type": "status", "id": rid, "status": MONITOR.snapshot()})
         elif t == "get_apps":
@@ -295,9 +301,41 @@ class Agent:
             await client.send({"type": "test_result", "id": rid, "ok": bool(res.get("ok")),
                                "ms": round((time.time() - t0) * 1000), "message": res.get("message")})
 
+    def ai_models(self, provider: str) -> Dict[str, Any]:
+        """Modellen die bij de opgeslagen sleutel horen (voor de keuzelijst in de app/GUI)."""
+        cfg = self.config.ai()
+        try:
+            if provider == "gemini":
+                from .brain.llm_gemini import list_models
+                if not cfg.get("gemini_api_key"):
+                    return {"ok": False, "models": [], "message": "Vul eerst een Gemini API-key in."}
+                return {"ok": True, "models": list_models(cfg["gemini_api_key"])}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "models": [], "message": str(e)[:200]}
+        return {"ok": False, "models": [], "message": "Niet ondersteund voor %s" % provider}
+
+    def test_ai(self) -> Tuple[bool, str]:
+        cfg = self.config.ai()
+        p = cfg.get("provider")
+        if p == "gemini":
+            if not cfg.get("gemini_api_key"):
+                return False, "Geen Gemini API-key ingevuld."
+            from .brain.llm_gemini import test_key
+            return test_key(cfg["gemini_api_key"], cfg.get("gemini_model") or "")
+        if p == "anthropic":
+            return (bool(cfg.get("anthropic_api_key")), "Claude-sleutel ingevuld." if cfg.get("anthropic_api_key") else "Geen Claude API-key ingevuld.")
+        if p == "openai":
+            import urllib.request
+            try:
+                urllib.request.urlopen(cfg["openai_base_url"].rstrip("/") + "/models", timeout=5).close()
+                return True, "Model-server bereikbaar."
+            except Exception as e:  # noqa: BLE001
+                return False, "Model-server niet bereikbaar: %s" % e
+        return True, "Offline brein: geen sleutel nodig."
+
     def public_ai_config(self) -> Dict[str, Any]:
         cfg = self.config.ai()
-        for k in ("anthropic_api_key", "openai_api_key"):
+        for k in ("anthropic_api_key", "gemini_api_key", "openai_api_key"):
             cfg["has_" + k] = bool(cfg.get(k))
             cfg[k] = ""
         return cfg
@@ -377,7 +415,7 @@ class Agent:
         ai_cfg = self.config.ai()
         ai_cfg["_disabled"] = self.config.get("disabled_actions") or []
         ai_cfg["_pc_name"] = self.config.get("pc_name")
-        provider_key = json.dumps([ai_cfg.get("provider"), ai_cfg.get("anthropic_model"), ai_cfg.get("openai_model")])
+        provider_key = json.dumps([ai_cfg.get("provider"), ai_cfg.get("anthropic_model"), ai_cfg.get("gemini_model"), ai_cfg.get("openai_model")])
         if client.session.provider_key != provider_key:
             client.session.reset()
             client.session.provider_key = provider_key
