@@ -65,7 +65,10 @@ fun RobotFace(
     style: FaceStyle,
     dark: Boolean,
     modifier: Modifier = Modifier,
+    accent: Color? = null,
+    background: Color = VISOR,
 ) {
+    val minimal = style == FaceStyle.MINIMAL
     val t = expression.target
     val sp = spring<Float>(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
     val eyeOpen by animateFloatAsState(t.eyeOpen, sp, label = "open")
@@ -81,7 +84,10 @@ fun RobotFace(
     val pupilSize by animateFloatAsState(t.pupilSize, sp, label = "ps")
     val level by animateFloatAsState(micLevel, tween(90), label = "lvl")
     val speakAmt by animateFloatAsState(if (speaking) 1f else 0f, tween(160), label = "speak")
-    val color by animateColorAsState(HUES[t.hue.coerceIn(0, HUES.lastIndex)], tween(450), label = "color")
+    // Minimaal: één vaste accentkleur, alleen grijs als de pc offline is.
+    val target = if (minimal && accent != null) (if (t.hue == 4) HUES[4] else accent) else HUES[t.hue.coerceIn(0, HUES.lastIndex)]
+    val color by animateColorAsState(target, tween(450), label = "color")
+    val lid = if (minimal) background else VISOR
 
     // Knipperen
     val blink = remember { Animatable(0f) }
@@ -143,18 +149,20 @@ fun RobotFace(
         val scale = 1f + breathe
 
         withTransform({ scale(scale, scale, Offset(cx, cy)) }) {
-            drawHead(left, top, headW, headH, color, dark, slow)
+            if (!minimal) drawHead(left, top, headW, headH, color, dark, slow)
             val vInset = headW * 0.075f
             val vl = left + vInset
             val vt = top + vInset
             val vw = headW - vInset * 2
             val vh = headH - vInset * 2
-            drawRoundRect(VISOR, Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.28f))
-            // subtiele scanline-glans
-            drawRoundRect(
-                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.06f), Color.Transparent), vt, vt + vh * 0.5f),
-                Offset(vl, vt), Size(vw, vh * 0.5f), CornerRadius(vh * 0.28f),
-            )
+            if (!minimal) {
+                drawRoundRect(VISOR, Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.28f))
+                // subtiele scanline-glans
+                drawRoundRect(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.06f), Color.Transparent), vt, vt + vh * 0.5f),
+                    Offset(vl, vt), Size(vw, vh * 0.5f), CornerRadius(vh * 0.28f),
+                )
+            }
 
             val openNow = (eyeOpen * (1f - blink.value)).coerceIn(0f, 1.3f)
             val eyeBaseW = vw * 0.2f * eyeW
@@ -176,19 +184,21 @@ fun RobotFace(
                     Extra.SPIRAL -> drawSpiral(Offset(ex, eyeY), w * 0.55f, color, slow * 3 * side)
                     else -> drawEye(
                         style, ex, eyeY, w, h, openNow, lidAngle * side, smileLids, color,
-                        pxOff, pyOff, pupilSize, side,
+                        pxOff, pyOff, pupilSize, side, lid,
                     )
                 }
             }
             // Wangen
-            if (expression == Expression.HAPPY || expression == Expression.LOVE || expression == Expression.EXCITED) {
+            if (!minimal && (expression == Expression.HAPPY || expression == Expression.LOVE || expression == Expression.EXCITED)) {
                 for (side in listOf(-1, 1)) {
                     drawCircle(Color(0xFFF472B6).copy(alpha = 0.22f), vw * 0.05f, Offset(cx + side * vw * 0.36f, vt + vh * 0.66f))
                 }
             }
             // Mond
             val talk = speakAmt * (0.22f + 0.33f * abs(sin(fast)) * (0.6f + 0.4f * sin(slow * 7)) + 0.35f * pulse.value)
-            drawMouth(cx, vt + vh * 0.77f, vw * 0.26f * mouthW, vh, mouthCurve, (mouthBase + talk).coerceIn(0f, 1f), color)
+            // Minimaal: mond alleen bij praten of een duidelijke lach/verbazing.
+            val showMouth = !minimal || speakAmt > 0.05f || mouthCurve > 0.5f || mouthBase > 0.3f
+            if (showMouth) drawMouth(cx, vt + vh * 0.77f, vw * 0.26f * mouthW, vh, mouthCurve, (mouthBase + talk).coerceIn(0f, 1f), color, lid)
         }
         drawExtras(expression.extra, cx, cy, left, top, headW, headH, color, slow, mid, level, measurer)
     }
@@ -216,7 +226,7 @@ private fun DrawScope.drawHead(left: Float, top: Float, w: Float, h: Float, acce
 
 private fun DrawScope.drawEye(
     style: FaceStyle, cx: Float, cy: Float, w: Float, h: Float, open: Float, lidAngle: Float, smile: Float,
-    color: Color, px: Float, py: Float, pupilSize: Float, side: Int,
+    color: Color, px: Float, py: Float, pupilSize: Float, side: Int, lid: Color = VISOR,
 ) {
     if (open < 0.09f) {
         // Gesloten oog: zacht boogje
@@ -230,9 +240,9 @@ private fun DrawScope.drawEye(
     val eh = h * open
     val l = cx - w / 2
     val t = cy - eh / 2
-    val corner = if (style == FaceStyle.CLASSIC) min(w, eh) / 2f else min(w, eh) * 0.32f
-    // Gloed
-    for (i in 3 downTo 1) {
+    val corner = if (style == FaceStyle.CLASSIC || style == FaceStyle.MINIMAL) min(w, eh) / 2f else min(w, eh) * 0.32f
+    // Gloed (niet bij minimaal)
+    if (style != FaceStyle.MINIMAL) for (i in 3 downTo 1) {
         val g = w * 0.07f * i
         drawRoundRect(color.copy(alpha = 0.07f), Offset(l - g, t - g), Size(w + 2 * g, eh + 2 * g), CornerRadius(corner + g))
     }
@@ -246,6 +256,7 @@ private fun DrawScope.drawEye(
                 drawCircle(Color(0xFF0A1020), r * 0.5f, pc)
                 drawCircle(Color.White, r * 0.22f, pc + Offset(-r * 0.35f, -r * 0.35f))
             }
+            FaceStyle.MINIMAL -> drawRoundRect(color, Offset(l, t), Size(w, eh), CornerRadius(corner))
             else -> {
                 drawRoundRect(color, Offset(l, t), Size(w, eh), CornerRadius(corner))
                 val r = w * 0.2f * pupilSize
@@ -264,18 +275,18 @@ private fun DrawScope.drawEye(
         // Bovenste ooglid (boos / verdrietig)
         if (abs(lidAngle) > 0.01f) {
             rotate(lidAngle * 32f, Offset(cx, t)) {
-                drawRect(VISOR, Offset(l - w, t - h * 2), Size(w * 3, h * 2 + eh * abs(lidAngle) * 0.55f))
+                drawRect(lid, Offset(l - w, t - h * 2), Size(w * 3, h * 2 + eh * abs(lidAngle) * 0.55f))
             }
         }
         // Onderste ooglid (blije ^^-ogen)
         if (smile > 0.01f) {
             val r = w * 0.95f
-            drawCircle(VISOR, r, Offset(cx, t + eh + r * (1f - smile * 0.75f)))
+            drawCircle(lid, r, Offset(cx, t + eh + r * (1f - smile * 0.75f)))
         }
     }
 }
 
-private fun DrawScope.drawMouth(cx: Float, cy: Float, w: Float, vh: Float, curve: Float, open: Float, color: Color) {
+private fun DrawScope.drawMouth(cx: Float, cy: Float, w: Float, vh: Float, curve: Float, open: Float, color: Color, fill: Color = Color(0xFF0B1426)) {
     val l = cx - w / 2
     val r = cx + w / 2
     val c = curve * vh * 0.11f
@@ -292,7 +303,7 @@ private fun DrawScope.drawMouth(cx: Float, cy: Float, w: Float, vh: Float, curve
         quadraticBezierTo(cx, cy + c + depth * 1.6f, l, cy)
         close()
     }
-    drawPath(p, Color(0xFF0B1426))
+    drawPath(p, fill)
     drawPath(p, color.copy(alpha = 0.28f))
     drawPath(p, color, style = Stroke(stroke * 0.85f, cap = StrokeCap.Round))
 }

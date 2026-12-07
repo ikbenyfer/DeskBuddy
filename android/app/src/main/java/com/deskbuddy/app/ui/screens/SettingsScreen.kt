@@ -2,6 +2,9 @@ package com.deskbuddy.app.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -209,9 +212,24 @@ fun SettingsScreen(
                         }
                     }
                     Text("Robotgezicht", Modifier.padding(top = 8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
                         FaceStyle.entries.forEach { f ->
                             FilterChip(selected = s.face == f, onClick = { vm.prefs.update { it.copy(face = f) } }, label = { Text(f.label) })
+                        }
+                    }
+                    Text("Kleur", Modifier.padding(top = 8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                        com.deskbuddy.app.data.Accent.entries.forEach { a ->
+                            val c = androidx.compose.ui.graphics.Color(a.argb)
+                            androidx.compose.foundation.layout.Box(
+                                Modifier.size(if (s.accent == a) 34.dp else 28.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(c)
+                                    .clickable { vm.prefs.update { it.copy(accent = a) } },
+                            )
                         }
                     }
                     SwitchRow("Zwevend robot-icoontje", "Over andere apps; tik om te praten", s.floating) { onFloatingToggle(it) }

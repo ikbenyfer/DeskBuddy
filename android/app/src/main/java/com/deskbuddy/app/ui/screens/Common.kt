@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-
 package com.deskbuddy.app.ui.screens
 
 import android.graphics.BitmapFactory
@@ -39,6 +37,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.deskbuddy.app.net.ConnState
 import com.deskbuddy.app.ui.Bad
 import com.deskbuddy.app.ui.Cyan
@@ -50,10 +49,7 @@ import com.deskbuddy.app.ui.Warn
 @Composable
 fun SubTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
     TopAppBar(
-        title = {
-            Text(title, fontWeight = FontWeight.ExtraBold,
-                style = MaterialTheme.typography.titleLarge.copy(brush = Brush.horizontalGradient(listOf(Cyan, NeonBlue))))
-        },
+        title = { Text(title, fontWeight = FontWeight.SemiBold) },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Terug") } },
         actions = { actions() },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -62,20 +58,12 @@ fun SubTopBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit
 
 @Composable
 fun Section(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(24.dp)
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp).clip(shape)
-            .background(if (dark) Color(0xCC0F1830) else Color.White)
-            .border(1.dp, Brush.linearGradient(listOf(Cyan.copy(alpha = 0.35f), Color.Transparent, NeonBlue.copy(alpha = 0.2f))), shape)
-            .padding(18.dp),
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surface).padding(18.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(width = 4.dp, height = 16.dp).clip(RoundedCornerShape(2.dp))
-                .background(Brush.verticalGradient(listOf(Cyan, NeonBlue))))
-            Spacer(Modifier.width(10.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
-        }
+        Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp)
         Spacer(Modifier.size(10.dp))
         content()
     }

@@ -34,12 +34,19 @@ data class PcInfo(
 }
 
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
-enum class FaceStyle(val label: String) { NEON("Neon"), CLASSIC("Klassiek"), PIXEL("Pixel") }
+enum class FaceStyle(val label: String) { MINIMAL("Minimaal"), NEON("Neon"), CLASSIC("Klassiek"), PIXEL("Pixel") }
+
+/** Accentkleur van het gezicht (ARGB). */
+enum class Accent(val label: String, val argb: Long) {
+    CYAN("Cyaan", 0xFF22D3EE), BLUE("Blauw", 0xFF60A5FA), VIOLET("Violet", 0xFFA78BFA), ROSE("Roze", 0xFFFB7185),
+    SAGE("Salie", 0xFF9BC4A0), AMBER("Amber", 0xFFFBBF24), WHITE("Wit", 0xFFE5E7EB),
+}
 enum class VoiceLang(val label: String) { AUTO("Automatisch"), NL("Nederlands"), EN("English") }
 
 data class Settings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
-    val face: FaceStyle = FaceStyle.NEON,
+    val face: FaceStyle = FaceStyle.MINIMAL,
+    val accent: Accent = Accent.CYAN,
     val wakeWord: Boolean = false,
     val voiceLang: VoiceLang = VoiceLang.AUTO,
     val ttsRate: Float = 1.0f,
@@ -91,7 +98,8 @@ class Prefs(context: Context) {
 
     private fun loadSettings(): Settings = Settings(
         theme = runCatching { ThemeMode.valueOf(sp.getString("theme", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM),
-        face = runCatching { FaceStyle.valueOf(sp.getString("face", "NEON")!!) }.getOrDefault(FaceStyle.NEON),
+        face = runCatching { FaceStyle.valueOf(sp.getString("face", "MINIMAL")!!) }.getOrDefault(FaceStyle.MINIMAL),
+        accent = runCatching { Accent.valueOf(sp.getString("accent", "CYAN")!!) }.getOrDefault(Accent.CYAN),
         wakeWord = sp.getBoolean("wake", false),
         voiceLang = runCatching { VoiceLang.valueOf(sp.getString("vlang", "AUTO")!!) }.getOrDefault(VoiceLang.AUTO),
         ttsRate = sp.getFloat("rate", 1.0f),
@@ -106,7 +114,7 @@ class Prefs(context: Context) {
         val s = transform(_settings.value)
         _settings.value = s
         sp.edit()
-            .putString("theme", s.theme.name).putString("face", s.face.name).putBoolean("wake", s.wakeWord)
+            .putString("theme", s.theme.name).putString("face", s.face.name).putString("accent", s.accent.name).putBoolean("wake", s.wakeWord)
             .putString("vlang", s.voiceLang.name).putFloat("rate", s.ttsRate).putFloat("pitch", s.ttsPitch)
             .putBoolean("speak", s.speakReplies).putBoolean("floating", s.floating)
             .putBoolean("autoupdate", s.autoUpdate).putInt("sleep_after", s.sleepAfterSec)
