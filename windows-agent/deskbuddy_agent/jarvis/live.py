@@ -31,6 +31,14 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger("deskbuddy.voice")
 
 DEFAULT_VOICE_MODEL = "gemini-3.1-flash-live-preview"
+# Als het limiet van een model op is, gaan we naar het volgende (eenvoudigere) model.
+VOICE_FALLBACKS = [
+    "gemini-3.1-flash-live-preview",
+    "gemini-2.5-flash-native-audio-latest",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-2.5-flash-native-audio-preview-09-2025",
+]
+_voice_blocked: Dict[str, float] = {}   # model -> tot wanneer overslaan (limiet op)
 DEFAULT_VOICE = "Charon"           # stem van Mark-XLVI
 IN_MIME = "audio/pcm;rate=16000"
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
@@ -191,14 +199,10 @@ def declarations(disabled: List[str]) -> List[Dict[str, Any]]:
     return out
 
 
-def search_answer(key: str, query: str) -> str:
-    """Webzoeken via Gemini met Google Search-grounding (zoals _gemini_search in Mark-XLVI)."""
-    url = "%s/models/gemini-2.5-flash:generateContent?key=%s" % (API, urllib.parse.quote(key))
-    data = _http_json(url, {"contents": [{"role": "user", "parts": [{"text": query}]}],
-                            "tools": [{"google_search": {}}]}, timeout=40)
-    parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts).strip()
-    return text[:3000] or "Geen resultaat gevonden."
+def search_answer(key: str, query: str) -> Dict[str, str]:
+    """Webzoeken: Gemini + Google, met terugval op DuckDuckGo en Wikipedia (zie search.py)."""
+    from .search import search
+    return search(key, query)
 
 
 def grab_screen_jpeg(max_side: int = 1280) -> str:
@@ -218,7 +222,8 @@ class VoiceSession:
         self.client = client
         self.cfg = agent.config.ai()
         self.key = (self.cfg.get("gemini_api_key") or "").strip()
-        self.model = voice_model(self.cfg)
+        self.preferred = voice_model(self.cfg)
+        self.model = self._pick_model()
         self.voice = (self.cfg.get("voice_name") or DEFAULT_VOICE).strip()
         self.audio_q: "asyncio.Queue[bytes]" = asyncio.Queue(maxsize=200)
         self.ws = None
@@ -399,15 +404,43 @@ class VoiceSession:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30)
 
+    def _chain(self) -> List[str]:
+        return [self.preferred] + [m for m in VOICE_FALLBACKS if m != self.preferred]
+
+    def _pick_model(self) -> str:
+        now = time.time()
+        for m in self._chain():
+            if _voice_blocked.get(m, 0) <= now:
+                return m
+        return self.preferred
+
+    def _fallback(self, why: str) -> bool:
+        """Zet het huidige model even opzij en kies het volgende. False als er geen meer over is."""
+        _voice_blocked[self.model] = time.time() + 3600
+        nxt = self._pick_model()
+        if _voice_blocked.get(nxt, 0) > time.time() or nxt == self.model:
+            return False
+        old, self.model = self.model, nxt
+        self.resume_handle = None  # een sessie van een ander model kan niet hervat worden
+        self.agent.emit("log", text="%s: %s → val terug op %s" % (why, old, nxt), level="warn")
+        asyncio.ensure_future(self._state("connecting", "Limiet bereikt, ik schakel over naar een eenvoudiger model…"))
+        return True
+
     def _fatal(self, reason: str) -> bool:
         low = reason.lower()
         msg = ""
+        if "quota" in low or "429" in low or "resource_exhausted" in low:
+            if self._fallback("Limiet op"):
+                return False
+        elif "not found" in low or "404" in low or ("model" in low and "support" in low):
+            if self._fallback("Model niet beschikbaar"):
+                return False
         if "api key" in low or "api_key" in low or "permission" in low or "401" in low or "403" in low:
             msg = "De Gemini API-key werkt niet. Controleer hem in de AI-instellingen op de pc."
         elif "not found" in low or "404" in low or ("model" in low and "support" in low):
             msg = "Het model %s ondersteunt geen live spraak met jouw sleutel. Kies een Live-model op de pc." % self.model
         elif "quota" in low or "429" in low or "resource_exhausted" in low:
-            msg = "Het Gemini-limiet is bereikt. Probeer het later opnieuw."
+            msg = "Het Gemini-limiet is voor alle spraakmodellen bereikt. Probeer het later opnieuw."
         if not msg:
             if "handle" in low or "resum" in low:
                 self.resume_handle = None
@@ -509,13 +542,17 @@ class VoiceSession:
             self.agent.emit("log", text="Zoeken: %s" % q, level="run")
             await self.client.send({"type": "action_started", "id": "voice", "action": "web_search", "params": {"query": q}})
             try:
-                text = await loop.run_in_executor(None, search_answer, self.key, q)
-                ok = True
+                found = await loop.run_in_executor(None, search_answer, self.key, q)
+                text, ok = found["text"], True
+                self.agent.emit("log", text="✓ Gezocht via %s" % found["source"], level="ok")
             except Exception as e:  # noqa: BLE001
                 text, ok = "Zoeken mislukte: %s" % e, False
+                self.agent.emit("log", text="✗ %s" % text, level="fail")
             await self.client.send({"type": "action_done", "id": "voice", "action": "web_search", "ok": ok, "message": q})
             if ok:
                 short = re.sub(r"[*#`]+", "", text).strip()
+                if short.startswith("Search results ("):
+                    short = "\n".join(line.split(": ", 1)[-1] for line in short.splitlines()[1:3])
                 await self._card({"kind": "text", "icon": "info", "title": q[:40],
                                   "text": short[:260] + ("…" if len(short) > 260 else "")})
             return {"ok": ok, "result": text}

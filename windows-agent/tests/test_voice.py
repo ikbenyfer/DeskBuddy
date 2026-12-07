@@ -140,3 +140,57 @@ def test_visual_helpers():
     assert abs(x - 1) < 1e-9 and abs(y - 1) < 1e-9
     names = {d["name"] for d in live.declarations([])}
     assert {"show_globe", "show_map", "show_picture", "show_diagram", "generate_image"} <= names
+
+
+def test_search_falls_back_when_gemini_quota_is_empty(monkeypatch):
+    from deskbuddy_agent.jarvis import search
+
+    def boom(key, q):
+        raise RuntimeError("HTTP 429 quota")
+    monkeypatch.setattr(search, "_gemini", boom)
+    monkeypatch.setattr(search, "duckduckgo", lambda q: [])
+    monkeypatch.setattr(search, "wikipedia", lambda q: [{"title": "Fortnite", "snippet": "Een spel."}])
+    r = search.search("key", "fortnite")
+    assert r["source"] == "Wikipedia" and "Een spel." in r["text"]
+    monkeypatch.setattr(search, "wikipedia", lambda q: [])
+    import pytest
+    with pytest.raises(RuntimeError):
+        search.search("key", "fortnite")
+
+
+def test_voice_falls_back_to_simpler_model_on_quota():
+    from websockets.asyncio.server import serve
+    live._voice_blocked.clear()
+    models = []
+
+    async def handler(ws):
+        setup = json.loads(await ws.recv())["setup"]
+        models.append(setup["model"])
+        if setup["model"] == "models/gemini-3.1-flash-live-preview":
+            await ws.close(1011, "RESOURCE_EXHAUSTED: You exceeded your current quota (429)")
+            return
+        await ws.send(json.dumps({"setupComplete": {}}).encode())
+        await asyncio.sleep(2)
+
+    async def main():
+        async with serve(handler, "127.0.0.1", 0) as server:
+            llm_gemini.LIVE_WS = "ws://127.0.0.1:%d/live" % server.sockets[0].getsockname()[1]
+            agent, client = FakeAgent(), FakeClient()
+            agent.config.update_ai({"gemini_model": "gemini-3.1-flash-live-preview"})
+            vs = live.VoiceSession(agent, client)
+            vs.start()
+            for _ in range(120):
+                if vs.state == "listening" or vs.state == "error":
+                    break
+                await asyncio.sleep(0.05)
+            st = vs.state
+            await vs.stop()
+            return vs, st, client
+
+    vs, st, client = asyncio.run(main())
+    assert st == "listening"
+    assert models[0] == "models/gemini-3.1-flash-live-preview"
+    assert models[1] == "models/gemini-2.5-flash-native-audio-latest"
+    assert vs.model == "gemini-2.5-flash-native-audio-latest"
+    assert any("eenvoudiger model" in m.get("message", "") for m in client.msgs)
+    live._voice_blocked.clear()
