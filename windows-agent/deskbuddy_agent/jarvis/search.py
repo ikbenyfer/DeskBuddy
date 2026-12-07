@@ -87,22 +87,38 @@ def wikipedia(query: str) -> List[Dict[str, str]]:
     return out
 
 
-def search(key: str, query: str) -> Dict[str, str]:
-    """Geeft {"text": antwoord of resultaten, "source": ...}. Gooit alleen als alles faalt."""
+def search(key: str, query: str, prefer_free: bool = True) -> Dict[str, str]:
+    """Geeft {"text": antwoord of resultaten, "source": ...}. Gooit alleen als alles faalt.
+
+    Standaard eerst gratis zoeken (DuckDuckGo, Wikipedia); het spraakmodel vat de resultaten zelf samen,
+    dus dat kost geen extra Gemini-aanroep. Pas als dat niets oplevert: Gemini met Google-zoeken (kost quotum).
+    """
     errors = []
-    if key:
+
+    def free():
+        for name, fn in (("DuckDuckGo", duckduckgo), ("Wikipedia", wikipedia)):
+            try:
+                hits = fn(query)
+            except Exception as e:  # noqa: BLE001
+                errors.append("%s: %s" % (name, str(e)[:80]))
+                continue
+            if hits:
+                text = "\n".join("- %s: %s" % (h["title"], h["snippet"]) for h in hits)
+                return {"text": "Search results (%s):\n%s" % (name, text), "source": name}
+        return None
+
+    def paid():
+        if not key:
+            return None
         try:
             return {"text": _gemini(key, query)[:3000], "source": "Google (Gemini)"}
         except Exception as e:  # noqa: BLE001
             errors.append(str(e)[:100])
-            log.info("Gemini-zoeken mislukt, val terug: %s", e)
-    for name, fn in (("DuckDuckGo", duckduckgo), ("Wikipedia", wikipedia)):
-        try:
-            hits = fn(query)
-        except Exception as e:  # noqa: BLE001
-            errors.append("%s: %s" % (name, str(e)[:80]))
-            continue
-        if hits:
-            text = "\n".join("- %s: %s" % (h["title"], h["snippet"]) for h in hits)
-            return {"text": "Search results (%s):\n%s" % (name, text), "source": name}
+            log.info("Gemini-zoeken mislukt: %s", e)
+            return None
+
+    for step in ((free, paid) if prefer_free else (paid, free)):
+        r = step()
+        if r:
+            return r
     raise RuntimeError("Zoeken mislukt: " + "; ".join(errors))

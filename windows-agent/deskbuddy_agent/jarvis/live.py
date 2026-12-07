@@ -117,9 +117,9 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "generate_image",
-        "description": "Lets Gemini draw a new picture and shows it on the tablet. Use when the user asks to draw, "
-                       "make or imagine a picture, or when no real photo/diagram exists (fantasy, custom scenes). "
-                       "If drawing is not available, a matching real picture is shown instead.",
+        "description": "Lets Gemini draw a NEW picture (costs extra credits). ONLY use when the user explicitly asks "
+                       "to draw, generate or make up a picture (\"teken\", \"genereer\", \"verzin een plaatje\"). "
+                       "For 'show me a picture of X' ALWAYS use show_picture instead (free web search).",
         "parameters": {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "Detailed description of the picture, in English"},
             "caption": {"type": "string", "description": "Short caption in the user's language"},

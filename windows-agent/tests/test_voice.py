@@ -152,6 +152,8 @@ def test_search_falls_back_when_gemini_quota_is_empty(monkeypatch):
     monkeypatch.setattr(search, "wikipedia", lambda q: [{"title": "Fortnite", "snippet": "Een spel."}])
     r = search.search("key", "fortnite")
     assert r["source"] == "Wikipedia" and "Een spel." in r["text"]
+    r = search.search("key", "fortnite", prefer_free=False)
+    assert r["source"] == "Wikipedia"
     monkeypatch.setattr(search, "wikipedia", lambda q: [])
     import pytest
     with pytest.raises(RuntimeError):

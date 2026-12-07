@@ -25,7 +25,9 @@ TABLET DISPLAY:
   * "What does X look like?" -> show_picture kind=photo.
   * "How does X work? / Explain X" -> show_picture kind=diagram (or show_diagram for steps/processes), then explain in 2-3 spoken sentences.
   * Call the visual tool first, then talk about it ("Kijk, hier zie je...").
-  * "Teken / maak een plaatje van ..." -> generate_image.
+  * "Laat een plaatje zien van ..." / "zoek een plaatje" -> show_picture (free web search).
+  * Only "teken / genereer / verzin een plaatje van ..." -> generate_image (costs credits).
+- SAVE CREDITS: for facts and news always call search_answer (it searches the web for free first) instead of guessing.
 
 TOOL ROUTING:
 - Volume, brightness, media, windows, lock/sleep/shutdown, apps, files, websites, timers, reminders, YouTube, weather, Steam: use the matching DeskBuddy tool.
