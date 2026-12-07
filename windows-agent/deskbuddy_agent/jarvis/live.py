@@ -62,6 +62,19 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
                        "required": ["query"]},
     },
     {
+        "name": "show_on_tablet",
+        "description": "Shows a small card on the tablet screen next to your face, in your pixel style. Use it for "
+                       "short info the user wants to see: a list, a recipe step, a score, a number, a translation. "
+                       "Weather, time, timers and search results are shown automatically; do not call this for those.",
+        "parameters": {"type": "object", "properties": {
+            "title": {"type": "string", "description": "Short title (max 30 chars)"},
+            "text": {"type": "string", "description": "Body text, max ~6 short lines, use newlines"},
+            "icon": {"type": "string", "enum": ["info", "star", "heart", "music", "check", "clock", "sun", "cloud", "rain", "game"]},
+            "mood": {"type": "string", "enum": ["happy", "excited", "love", "proud", "curious", "surprised", "sad", "confused", "wink"],
+                     "description": "Optional facial expression for the robot while showing the card"},
+        }, "required": ["title", "text"]},
+    },
+    {
         "name": "look_at_screen",
         "description": "Takes a screenshot of the PC screen and shows it to you, so you can see and describe "
                        "what is on the screen or help with it.",
@@ -69,6 +82,33 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
             "question": {"type": "string", "description": "What the user wants to know about the screen"}}},
     },
 ]
+
+
+def make_card(name: str, args: Dict[str, Any], res: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Info-kaartje voor de tablet (pixelstijl) bij bepaalde tools."""
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    ok = bool(res.get("ok"))
+    if name == "weather" and ok:
+        cur = data.get("current") or {}
+        days = data.get("days") or []
+        return {"kind": "weather", "title": data.get("place", ""), "text": data.get("desc", ""),
+                "temp": cur.get("temperature_2m"), "code": cur.get("weather_code"), "wind": cur.get("wind_speed_10m"),
+                "min": days[0]["min"] if days else None, "max": days[0]["max"] if days else None,
+                "rain": days[0]["rain"] if days else None, "days": days[:4]}
+    if name == "get_time" and ok:
+        return {"kind": "time", "title": "", "text": res.get("message", "")}
+    if name == "set_timer" and ok:
+        return {"kind": "timer", "title": str(args.get("label") or "Timer")[:30],
+                "seconds": int(float(args.get("minutes", 0)) * 60), "text": res.get("message", "")}
+    if name in ("set_volume", "change_volume", "mute") and ok:
+        pct = args.get("percent")
+        return {"kind": "volume", "title": "Volume", "percent": pct, "text": res.get("message", ""),
+                "muted": bool(args.get("mute")) if name == "mute" else False}
+    if name == "set_brightness" and ok:
+        return {"kind": "volume", "title": "Helderheid", "percent": args.get("percent"), "text": res.get("message", ""), "icon": "sun"}
+    if name in ("get_pc_status", "get_storage") and ok:
+        return {"kind": "text", "icon": "info", "title": "Pc", "text": res.get("message", "")[:300]}
+    return None
 
 
 def clean_transcript(text: str) -> str:
@@ -170,6 +210,9 @@ class VoiceSession:
         if state != self.state or message:
             self.state = state
             await self.client.send({"type": "voice_state", "state": state, "message": message, "model": self.model})
+
+    async def _card(self, card: Dict[str, Any]) -> None:
+        await self.client.send({"type": "voice_card", "card": card})
 
     # ------------------------------------------------------------------ Gemini
     def _setup(self) -> Dict[str, Any]:
@@ -364,7 +407,15 @@ class VoiceSession:
             except Exception as e:  # noqa: BLE001
                 text, ok = "Zoeken mislukte: %s" % e, False
             await self.client.send({"type": "action_done", "id": "voice", "action": "web_search", "ok": ok, "message": q})
+            if ok:
+                short = re.sub(r"[*#`]+", "", text).strip()
+                await self._card({"kind": "text", "icon": "info", "title": q[:40],
+                                  "text": short[:260] + ("…" if len(short) > 260 else "")})
             return {"ok": ok, "result": text}
+        if name == "show_on_tablet":
+            await self._card({"kind": "text", "icon": str(args.get("icon") or "info"), "title": str(args.get("title", ""))[:40],
+                              "text": str(args.get("text", ""))[:400], "mood": str(args.get("mood") or "")})
+            return {"ok": True, "result": "Shown on the tablet."}
         if name == "look_at_screen":
             if self.agent.config.get("paused"):
                 return {"ok": False, "message": "DeskBuddy is gepauzeerd op de pc."}
@@ -376,6 +427,9 @@ class VoiceSession:
             return {"ok": True, "result": "The current screenshot has been sent to you as an image. Look at it and "
                                           "answer the user's question about it briefly."}
         res = await self.agent.run_tool(self.client, "voice", name, args)
+        card = make_card(name, args, res)
+        if card:
+            await self._card(card)
         text, _img = compact_result(res)
         try:
             return json.loads(text)

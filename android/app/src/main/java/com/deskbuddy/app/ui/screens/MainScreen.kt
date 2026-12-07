@@ -3,6 +3,8 @@ package com.deskbuddy.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -16,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -100,6 +104,9 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
     val settings by vm.prefs.settings.collectAsState()
     val accent by animateColorAsState(Color(settings.accent.argb), tween(400), label = "accent")
     val dim = Color(0xFF6B7280)
+    val card by vm.card.collectAsState()
+    // Kaartje erbij: gezicht schuift opzij (liggend) of omhoog (staand).
+    val split by animateFloatAsState(if (card != null) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 260f), label = "split")
 
     val status = when {
         conn != ConnState.CONNECTED -> connLabel(conn, pcName)
@@ -110,17 +117,36 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
         else -> ""
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val landscape = maxWidth > maxHeight
+        val faceMod = Modifier
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                if (conn == ConnState.OFFLINE) vm.connection.reconnectNow()
+                else if (conn == ConnState.UNPAIRED || conn == ConnState.CERT_CHANGED || conn == ConnState.NO_PC) onSettings()
+                else vm.faceTapped()
+            }
+        val faceW = if (landscape) maxWidth * (1f - 0.48f * split) else maxWidth
+        val faceH = if (landscape) maxHeight else maxHeight * (1f - 0.5f * split)
         RobotFace(
             expression = expression, speaking = playing, micLevel = if (playing) outLevel else micLevel, wordPulse = 0,
             style = settings.face, dark = true, accent = accent, background = Color.Black,
-            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    if (conn == ConnState.OFFLINE) vm.connection.reconnectNow()
-                    else if (conn == ConnState.UNPAIRED || conn == ConnState.CERT_CHANGED || conn == ConnState.NO_PC) onSettings()
-                    else vm.faceTapped()
-                },
+            modifier = faceMod.size(faceW, faceH).statusBarsPadding().navigationBarsPadding().padding(16.dp),
         )
+        val shownCard = card
+        if (shownCard != null || split > 0.01f) {
+            val cardMod = if (landscape)
+                Modifier.align(Alignment.CenterEnd).width(maxWidth * 0.48f).padding(end = 28.dp, start = 4.dp)
+            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 72.dp)
+            var lastCard by remember { mutableStateOf<com.deskbuddy.app.ui.robot.InfoCard?>(null) }
+            if (shownCard != null) lastCard = shownCard
+            lastCard?.let { c ->
+                com.deskbuddy.app.ui.robot.PixelCard(
+                    c, accent,
+                    cardMod.graphicsLayer { alpha = split; scaleX = 0.85f + 0.15f * split; scaleY = 0.85f + 0.15f * split }
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.dismissCard() },
+                )
+            }
+        }
         IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(6.dp)) {
             Icon(Icons.Outlined.Settings, "Instellingen", tint = dim.copy(alpha = 0.45f))
         }

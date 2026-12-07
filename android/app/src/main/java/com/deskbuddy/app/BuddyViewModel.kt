@@ -7,6 +7,7 @@ import com.deskbuddy.app.brain.LocalBrain
 import com.deskbuddy.app.data.Sender
 import com.deskbuddy.app.net.ConnState
 import com.deskbuddy.app.ui.robot.Expression
+import com.deskbuddy.app.ui.robot.InfoCard
 import com.deskbuddy.app.voice.ListenMode
 import com.deskbuddy.app.voice.LiveAudio
 import com.deskbuddy.app.voice.Speaker
@@ -39,6 +40,9 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     private val _muted = MutableStateFlow(false)
     val muted: StateFlow<Boolean> = _muted
     private var voiceOn = false
+    private val _card = MutableStateFlow<InfoCard?>(null)
+    val card: StateFlow<InfoCard?> = _card
+    private var cardJob: Job? = null
     @Volatile private var dropAudio = false
 
     private val _expression = MutableStateFlow(Expression.IDLE)
@@ -69,6 +73,18 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     init {
         connection.onAudio = { pcm -> if (!dropAudio) live.play(pcm) }
         viewModelScope.launch { connection.state.collect { updateVoice() } }
+        // Kleine eigen animaties als er niets gebeurt: knipoog, nieuwsgierig kijken, blij…
+        viewModelScope.launch {
+            while (true) {
+                delay(kotlin.random.Random.nextLong(9_000, 22_000))
+                if (voiceOn && !live.playing.value && _confirm.value == null && !_muted.value &&
+                    _expression.value == Expression.IDLE) {
+                    val e = listOf(Expression.WINK, Expression.CURIOUS, Expression.HAPPY, Expression.EXCITED,
+                        Expression.LOVE, Expression.PROUD, Expression.SURPRISED).random()
+                    setExpression(e, revertMs = 1400)
+                }
+            }
+        }
         viewModelScope.launch {
             live.micLevel.collect { lvl ->
                 if (voiceOn && lvl > 0.18f) {
@@ -191,6 +207,21 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val voiceActive: Boolean get() = voiceOn
+
+    private fun showCard(c: InfoCard) {
+        cardJob?.cancel()
+        _card.value = c
+        if (c.mood.isNotBlank()) setExpression(Expression.fromMood(c.mood), revertMs = 2600)
+        else if (c.kind == "weather" && (c.temp ?: 10.0) >= 20) setExpression(Expression.EXCITED, revertMs = 1800)
+        else if (c.kind == "weather" && c.code != null && c.code >= 51) setExpression(Expression.SAD, revertMs = 1600)
+        cardJob = viewModelScope.launch {
+            delay(c.lifetimeMs)
+            while (live.playing.value) delay(500)
+            if (_card.value === c) _card.value = null
+        }
+    }
+
+    fun dismissCard() { cardJob?.cancel(); _card.value = null }
 
     fun toggleMute() {
         _muted.value = !_muted.value
@@ -372,6 +403,7 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
                 if (who == Sender.BUDDY) _bubble.value = o.optString("text")
             }
             "voice_interrupt" -> live.flush()
+            "voice_card" -> o.optJSONObject("card")?.let { showCard(InfoCard.from(it)) }
             "voice_turn_done" -> dropAudio = false
             "thinking" -> if (mine) setExpression(Expression.THINKING)
             "say" -> if (mine) say(o.optString("text"), Expression.EXCITED)
@@ -382,6 +414,7 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
             }
             "action_done" -> if (mine) {
                 val ok = o.optBoolean("ok")
+                if (fromVoice) setExpression(if (ok) Expression.HAPPY else Expression.CONFUSED, revertMs = 1600)
                 val idx = _running.value.indexOfLast { !it.done }
                 if (idx >= 0) _running.value = _running.value.toMutableList().also { it[idx] = it[idx].copy(done = true, ok = ok) }
                 history.add(Sender.ACTION, (if (ok) "✓ " else "✗ ") + o.optString("message"), ok = ok)

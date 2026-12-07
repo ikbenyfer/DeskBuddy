@@ -113,3 +113,16 @@ def test_voice_session_roundtrip():
     states = [m["state"] for m in client.msgs if m["type"] == "voice_state"]
     assert states[:2] == ["connecting", "listening"] and "thinking" in states and "speaking" in states
     assert memory.load_memory()["preferences"]["favorite_game"]["value"] == "Minecraft"
+
+
+def test_cards_for_tools():
+    res = {"ok": True, "message": "x", "data": {"place": "Utrecht", "desc": "bewolkt",
+           "current": {"temperature_2m": 7.4, "weather_code": 3, "wind_speed_10m": 12},
+           "days": [{"date": "2026-12-07", "min": 3, "max": 8, "code": 3, "rain": 40}]}}
+    c = live.make_card("weather", {"city": "Utrecht"}, res)
+    assert c["kind"] == "weather" and c["temp"] == 7.4 and c["max"] == 8 and c["days"][0]["code"] == 3
+    assert live.make_card("set_timer", {"minutes": 2}, {"ok": True, "message": "ok"})["seconds"] == 120
+    assert live.make_card("set_volume", {"percent": 30}, {"ok": True, "message": "ok"})["percent"] == 30
+    assert live.make_card("weather", {}, {"ok": False, "message": "geen internet"}) is None
+    assert live.make_card("open_app", {"name": "x"}, {"ok": True, "message": "ok"}) is None
+    assert "show_on_tablet" in {d["name"] for d in live.declarations([])}

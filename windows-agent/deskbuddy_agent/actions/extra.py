@@ -433,7 +433,7 @@ def weather(city: str):
             return result(False, "Ik ken geen plaats die '%s' heet." % city)
         w = json.loads(_get("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&timezone=auto"
                             "&current=temperature_2m,weather_code,wind_speed_10m,precipitation"
-                            "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                            "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&forecast_days=4"
                             % (loc["latitude"], loc["longitude"])))
     except Exception:  # noqa: BLE001
         return result(False, "Ik kan het weer nu niet ophalen. Is er internet?")
@@ -442,7 +442,11 @@ def weather(city: str):
     msg = ("In %s is het nu %.0f graden en %s. Vandaag tussen de %.0f en %.0f graden, %d procent kans op neerslag."
            % (loc["name"], cur["temperature_2m"], desc, day["temperature_2m_min"][0], day["temperature_2m_max"][0],
               day["precipitation_probability_max"][0] or 0))
-    return result(True, msg, {"place": loc["name"], "current": cur})
+    days = []
+    for i, d in enumerate(day.get("time") or []):
+        days.append({"date": d, "min": day["temperature_2m_min"][i], "max": day["temperature_2m_max"][i],
+                     "code": (day.get("weather_code") or [None] * 4)[i], "rain": day["precipitation_probability_max"][i]})
+    return result(True, msg, {"place": loc["name"], "current": cur, "desc": desc, "days": days})
 
 
 # ---------------------------------------------------------------- herinnering op tijdstip

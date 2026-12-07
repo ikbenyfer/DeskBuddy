@@ -162,6 +162,9 @@ fun RobotFace(
                 // Zwart scherm met dunne grijze rand, zoals een klein robot-display.
                 drawRoundRect(SCREEN_BG, Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.06f))
                 drawRoundRect(Color(0xFF3A3F47), Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.06f), style = Stroke(vw * 0.012f))
+                // Langzaam lopende scanlijn over het display.
+                val sweepY = vt + vh * 0.04f + mid * vh * 0.92f
+                drawRect(color.copy(alpha = 0.06f), Offset(vl + vw * 0.02f, sweepY), Size(vw * 0.96f, vh * 0.025f))
             } else if (!minimal) {
                 drawRoundRect(VISOR, Offset(vl, vt), Size(vw, vh), CornerRadius(vh * 0.28f))
                 // subtiele scanline-glans
@@ -185,12 +188,14 @@ fun RobotFace(
                 val ex = cx + side * vw * 0.22f + lookPx * vw * 0.025f
                 val sideScale = if (side < 0) leftScale else rightScale
                 val w = eyeBaseW * (0.85f + 0.15f * sideScale)
-                val h = eyeBaseH * sideScale
+                // Scherm-stijl: ogen veren mee op het volume van de stem.
+                val bounce = if (screen) level * speakAmt else 0f
+                val h = eyeBaseH * sideScale * (1f + bounce * 0.16f)
                 when (expression.extra) {
                     Extra.HEARTS -> drawHeart(Offset(ex, eyeY), w * (1.05f + 0.08f * sin(slow * 4)), color)
                     Extra.SPIRAL -> drawSpiral(Offset(ex, eyeY), w * 0.55f, color, slow * 3 * side)
                     else -> drawEye(
-                        style, ex, eyeY, w, h, openNow, lidAngle * side, smileLids, color,
+                        style, ex, eyeY - bounce * vh * 0.025f, w, h, openNow, lidAngle * side, smileLids, color,
                         pxOff, pyOff, pupilSize, side, lid,
                     )
                 }
