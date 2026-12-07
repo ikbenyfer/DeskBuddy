@@ -28,7 +28,8 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-enum class ConnState { NO_PC, CONNECTING, CONNECTED, OFFLINE, UNPAIRED }
+/** CERT_CHANGED: de pc antwoordt, maar met een ander certificaat dan bij het koppelen (andere installatie of nep-pc). */
+enum class ConnState { NO_PC, CONNECTING, CONNECTED, OFFLINE, UNPAIRED, CERT_CHANGED }
 
 data class PcStatus(
     val cpu: Double, val ram: Double, val ramUsed: Double, val ramTotal: Double,
@@ -127,7 +128,10 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
         connect()
     }
 
+    @Volatile private var certMismatch = false
+
     private suspend fun tryHosts(pc: PcInfo, gen: Int) {
+        certMismatch = false
         var hosts = pc.hosts
         for (round in 0..1) {
             for (h in hosts) {
@@ -141,13 +145,20 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
             prefs.savePc(updated)
             hosts = listOf(found.host)
         }
-        if (gen == generation) scheduleReconnect(gen)
+        if (gen != generation) return
+        if (certMismatch) {
+            // Niet blijven proberen: dit lost zich niet vanzelf op, de gebruiker moet opnieuw koppelen.
+            Log.w("DeskBuddy", "certificaat van ${pc.name} komt niet overeen met de koppeling")
+            _state.value = ConnState.CERT_CHANGED
+            return
+        }
+        scheduleReconnect(gen)
     }
 
     /** Opent een socket en wacht tot auth_ok of een fout; true als we verbonden zijn. */
     private suspend fun openSocket(pc: PcInfo, host: String, gen: Int): Boolean {
         val result = CompletableDeferred<Boolean>()
-        val (client, _) = client(pc.fingerprint)
+        val (client, tm) = client(pc.fingerprint)
         val req = Request.Builder().url("wss://$host:${pc.port}/").build()
         val sock = client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -180,6 +191,10 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w("DeskBuddy", "ws fout $host: ${t.message}")
+                val seen = tm.seen
+                if (!result.isCompleted && seen != null && !pc.fingerprint.isNullOrBlank() && !seen.equals(pc.fingerprint, ignoreCase = true)) {
+                    certMismatch = true
+                }
                 if (!result.isCompleted) result.complete(false) else lost(webSocket, gen)
             }
 
@@ -197,7 +212,7 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
         ws = null
         _status.value = null
         failWaiting()
-        if (_state.value != ConnState.UNPAIRED) {
+        if (_state.value != ConnState.UNPAIRED && _state.value != ConnState.CERT_CHANGED) {
             _state.value = ConnState.OFFLINE
             _events.tryEmit(JSONObject().put("type", "_disconnected"))
             scheduleReconnect(gen)
@@ -206,8 +221,8 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
 
     private fun scheduleReconnect(gen: Int) {
         if (!wanted || gen != generation) return
-        if (_state.value != ConnState.UNPAIRED) _state.value = ConnState.OFFLINE
-        if (_state.value == ConnState.UNPAIRED) return
+        if (_state.value == ConnState.UNPAIRED || _state.value == ConnState.CERT_CHANGED) return
+        _state.value = ConnState.OFFLINE
         reconnectJob?.cancel()
         val delayMs = listOf(1000L, 2000L, 4000L, 8000L, 15000L)[attempt.coerceAtMost(4)]
         attempt++

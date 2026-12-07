@@ -172,6 +172,8 @@ fun MainScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () -> Unit, onHist
                                 Text("${latency} ms · versleuteld", style = MaterialTheme.typography.labelSmall, color = muted)
                             } else if (conn == ConnState.OFFLINE) {
                                 Text("tik om opnieuw te proberen", style = MaterialTheme.typography.labelSmall, color = muted)
+                            } else if (conn == ConnState.CERT_CHANGED || conn == ConnState.UNPAIRED) {
+                                Text("tik om te koppelen", style = MaterialTheme.typography.labelSmall, color = Warn)
                             }
                         }
                     }

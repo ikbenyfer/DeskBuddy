@@ -97,6 +97,7 @@ fun connLabel(state: ConnState, pc: String): String = when (state) {
     ConnState.OFFLINE -> "${pc.ifBlank { "Pc" }} offline"
     ConnState.NO_PC -> "Geen pc gekoppeld"
     ConnState.UNPAIRED -> "Opnieuw koppelen"
+    ConnState.CERT_CHANGED -> "Pc veranderd — scan QR opnieuw"
 }
 
 @Composable

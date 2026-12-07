@@ -35,6 +35,7 @@ val Pink = Color(0xFFF472B6)
 fun moodColor(e: Expression, conn: ConnState, listening: Boolean): Color = when {
     listening -> NeonBlue
     conn == ConnState.OFFLINE || e == Expression.OFFLINE -> Color(0xFF64748B)
+    conn == ConnState.CERT_CHANGED || conn == ConnState.UNPAIRED -> Warn
     else -> when (e) {
         Expression.THINKING, Expression.CURIOUS, Expression.CONFUSED -> Violet
         Expression.WORKING -> Color(0xFF38BDF8)

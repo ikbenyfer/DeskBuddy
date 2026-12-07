@@ -104,6 +104,11 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
                 } else if (s == ConnState.UNPAIRED) {
                     setExpression(Expression.SAD)
                     _bubble.value = "Deze pc heeft me ontkoppeld. Koppel opnieuw via instellingen."
+                } else if (s == ConnState.CERT_CHANGED && prev != ConnState.CERT_CHANGED) {
+                    setExpression(Expression.CONFUSED)
+                    _bubble.value = "Deze pc is veranderd: hij heeft een ander beveiligingscertificaat dan toen we koppelden. " +
+                        "Waarschijnlijk is DeskBuddy op de pc opnieuw geïnstalleerd. Scan de QR-code opnieuw via het tandwiel."
+                    history.add(Sender.SYSTEM, "Certificaat van ${connection.pcName.value} komt niet overeen — opnieuw koppelen nodig", ok = false)
                 }
                 prev = s
             }
