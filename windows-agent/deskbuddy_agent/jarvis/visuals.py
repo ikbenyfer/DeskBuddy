@@ -87,10 +87,26 @@ def _commons(query: str, n: int = 5) -> List[Dict[str, str]]:
     return out
 
 
+def _openverse(query: str, n: int = 8) -> List[Dict[str, str]]:
+    """Openverse (openverse.org): honderden miljoenen vrije foto's (o.a. Flickr), zonder sleutel of account."""
+    url = "https://api.openverse.org/v1/images/?page_size=%d&mature=false&q=%s" % (n + 4, urllib.parse.quote_plus(query))
+    out = []
+    for r in _json(url).get("results") or []:
+        src = r.get("url") or r.get("thumbnail")
+        if not src or r.get("mature"):
+            continue
+        by = (r.get("creator") or "").strip()
+        out.append({"url": src, "alt": r.get("thumbnail") or "", "title": (r.get("title") or query).strip(),
+                    "text": "", "credit": "Openverse" + (" · %s" % by[:30] if by else "")})
+        if len(out) >= n:
+            break
+    return out
+
+
 def candidates(query: str, kind: str = "photo", query_nl: str = "") -> List[Dict[str, str]]:
-    """Verzamelt meerdere mogelijke plaatjes uit Wikipedia (nl/en) en Wikimedia Commons."""
+    """Verzamelt mogelijke plaatjes uit Openverse, Wikipedia (nl/en) en Wikimedia Commons (alles zonder sleutel)."""
     from concurrent.futures import ThreadPoolExecutor
-    jobs = []
+    jobs = [lambda: _openverse(query + (" diagram" if kind == "diagram" else ""))]
     if query_nl:
         jobs.append(lambda: _wiki("nl", query_nl))
     jobs.append(lambda: _wiki("en", query))
@@ -103,27 +119,34 @@ def candidates(query: str, kind: str = "photo", query_nl: str = "") -> List[Dict
             return fn()
         except Exception:  # noqa: BLE001
             return []
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         groups = list(ex.map(safe, jobs))
+    # Om en om uit elke bron, zodat elke bron een kans krijgt binnen het maximum.
     seen, out = set(), []
-    for g in groups:
-        for c in g:
-            key = c["url"].split("?")[0]
-            if key not in seen:
-                seen.add(key)
-                out.append(c)
-    return out[:10]
+    for i in range(max((len(g) for g in groups), default=0)):
+        for g in groups:
+            if i < len(g):
+                key = g[i]["url"].split("?")[0]
+                if key not in seen:
+                    seen.add(key)
+                    out.append(g[i])
+    return out[:14]
 
 
 def _download_all(cands: List[Dict[str, str]]) -> List[Tuple[Dict[str, str], bytes]]:
     from concurrent.futures import ThreadPoolExecutor
 
     def dl(c):
-        try:
-            return c, _get(c["url"], timeout=20)
-        except Exception:  # noqa: BLE001
-            return c, b""
-    with ThreadPoolExecutor(max_workers=6) as ex:
+        for u in (c["url"], c.get("alt")):
+            if u:
+                try:
+                    data = _get(u, timeout=8)
+                    to_jpeg_b64(data, max_side=32)   # alleen plaatjes die we echt kunnen openen
+                    return c, data
+                except Exception:  # noqa: BLE001 - traag, kapot of geen bitmap (bv. svg)
+                    pass
+        return c, b""
+    with ThreadPoolExecutor(max_workers=max(1, len(cands))) as ex:   # alles tegelijk: hooguit ~8 s
         return [(c, b) for c, b in ex.map(dl, cands) if b]
 
 
@@ -144,13 +167,14 @@ def check_pictures(key: str, request: str, images: List[bytes], titles: List[str
     parts: List[Dict[str, Any]] = [{"text": (
         "The user asked to see a picture of: \"%s\".\n"
         "Below are %d candidate images, numbered 0 to %d (with their file titles).\n"
-        "Look at the actual image content and be STRICT. Give every image a score from 0 to 10:\n"
+        "Be STRICT. For EVERY image, first write in a few words what the main subject of the picture really is "
+        "(ignore the title if the picture shows something else), then give a score from 0 to 10:\n"
         "10 = the main subject is exactly what was asked, with all requested details visible.\n"
-        "5 = related, or the asked thing is only a side element, or a detail is missing.\n"
+        "5 = related, a different specific thing, the asked thing is only a side element, or a detail is missing.\n"
         "0 = something else.\n"
-        "Examples: for 'fries with onions', a hot dog meal with some fries scores 4 and plain fries score 3; "
-        "for 'a map of the VOC trade routes', a map of one explorer's voyage scores 4 and a portrait scores 0.\n"
-        "Answer only JSON: {\"scores\": [<one number per image>], \"why\": \"<max 12 words about the best one>\"}"
+        "Examples: for 'fries with onions', a stew with fries scores 4 and plain fries score 3; "
+        "for 'a map of the VOC trade routes' (many routes), a map of one explorer's voyage scores 4.\n"
+        "Answer only JSON: {\"images\": [{\"sees\": \"<max 8 words>\", \"score\": <0-10>}, ... one per image in order]}"
         % (request, len(images), len(images) - 1))}]
     for i, (img, title) in enumerate(zip(images, titles)):
         b64, _, _ = to_jpeg_b64(img, max_side=384)
@@ -166,20 +190,17 @@ def check_pictures(key: str, request: str, images: List[bytes], titles: List[str
         except GeminiError as e:
             if any(x in str(e) for x in ("429", "404")) or "quota" in str(e).lower():
                 _check_blocked[m] = time.time() + 900
-                continue
-            return None
+            continue   # ander model proberen
         except OSError:
-            return None
+            continue
         txt = "".join(p.get("text", "") for p in
                       (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []))
-        mt = re.search(r'"scores"\s*:\s*\[([^\]]*)\]', txt)
-        if not mt:
-            return None
-        scores = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", mt.group(1))][:len(images)]
-        log.info("Plaatjescontrole (%s) voor '%s': %s %s", m, request[:60], scores,
-                 (re.search(r'"why"\s*:\s*"([^"]*)"', txt) or [None, ""])[1])
-        if not scores:
-            return None
+        scores = [float(x) for x in re.findall(r'"score"\s*:\s*(-?\d+(?:\.\d+)?)', txt)][:len(images)]
+        sees = re.findall(r'"sees"\s*:\s*"([^"]*)"', txt)
+        log.info("Plaatjescontrole (%s) voor '%s': %s", m, request[:60],
+                 "; ".join("%d=%g %s" % (i, sc, sees[i] if i < len(sees) else "") for i, sc in enumerate(scores)))
+        if len(scores) < len(images):
+            continue   # onvolledig antwoord: ander model proberen
         best = max(range(len(scores)), key=lambda i: (scores[i], -i))
         return best if scores[best] >= MIN_SCORE else -1
     return None

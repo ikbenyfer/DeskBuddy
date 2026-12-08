@@ -106,7 +106,7 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "show_picture",
-        "description": "Shows a real picture on the tablet from Wikipedia / Wikimedia Commons. Use kind=photo to show what "
+        "description": "Shows a real picture on the tablet (Openverse photos, Wikipedia, Wikimedia Commons; checked by looking). Use kind=photo to show what "
                        "something looks like (animal, building, person, object) and kind=diagram for an explanation "
                        "image (how something works, anatomy, cycles, physics). Use it often when explaining things.",
         "parameters": {"type": "object", "properties": {
