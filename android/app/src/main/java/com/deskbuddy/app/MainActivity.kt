@@ -41,8 +41,8 @@ import com.deskbuddy.app.ui.screens.HistoryScreen
 import com.deskbuddy.app.ui.screens.MainScreen
 import com.deskbuddy.app.ui.screens.MemoryScreen
 import com.deskbuddy.app.ui.screens.SettingsScreen
-import com.deskbuddy.app.update.UpdateChecker
-import com.deskbuddy.app.update.UpdateInfo
+import com.deskbuddy.app.ui.screens.UpdateDialog
+import com.deskbuddy.app.update.Updater
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
@@ -53,7 +53,6 @@ class MainActivity : ComponentActivity() {
     private val vm: BuddyViewModel by viewModels()
     private val pendingPair = mutableStateOf<PairRequest?>(null)
     private val screenRequest = mutableStateOf<Screen?>(null)
-    private val update = mutableStateOf<UpdateInfo?>(null)
 
     private val micPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         vm.onMicPermission(ok)
@@ -123,20 +122,8 @@ class MainActivity : ComponentActivity() {
                         Screen.HISTORY -> HistoryScreen(vm, back)
                         Screen.DASHBOARD -> DashboardScreen(vm, back)
                     }
-                    update.value?.let { u ->
-                        AlertDialog(
-                            onDismissRequest = { update.value = null },
-                            title = { Text("Update beschikbaar: v${u.version}") },
-                            text = { Text(u.notes.ifBlank { "Er is een nieuwe versie van DeskBuddy." }) },
-                            confirmButton = {
-                                Button(onClick = {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.apkUrl)))
-                                    update.value = null
-                                }) { Text("Downloaden") }
-                            },
-                            dismissButton = { TextButton(onClick = { update.value = null }) { Text("Later") } },
-                        )
-                    }
+                    val updateOpen by Updater.dialogOpen.collectAsState()
+                    if (updateOpen) UpdateDialog()
                 }
             }
         }
@@ -179,12 +166,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Stil (bij opstarten): alleen de update-knop op het hoofdscherm. Via de knop in Instellingen: venster open. */
     private fun checkUpdate(silent: Boolean) {
+        if (!silent) Updater.dialogOpen.value = true
         lifecycleScope.launch {
-            UpdateChecker.check().fold(
-                onSuccess = { u -> if (u != null) update.value = u else if (!silent) vm.showToast("Je hebt de nieuwste versie (${BuildConfig.VERSION_NAME}).") },
-                onFailure = { e -> if (!silent) vm.showToast("Kon niet op updates controleren: ${e.message}") },
-            )
+            val s = Updater.check(BuildConfig.VERSION_NAME)
+            if (silent && s is Updater.State.Failed) return@launch
         }
     }
 

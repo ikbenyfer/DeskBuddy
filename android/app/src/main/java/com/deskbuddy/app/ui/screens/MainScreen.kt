@@ -184,6 +184,7 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
         IconButton(onClick = onSettings, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(6.dp)) {
             Icon(Icons.Outlined.Settings, "Instellingen", tint = dim.copy(alpha = 0.45f))
         }
+        UpdateChip(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp), accent)
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -246,6 +247,7 @@ private fun ClassicMainScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () 
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.weight(1f))
+                UpdateChip(Modifier.padding(end = 4.dp), accent)
                 IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Instellingen", tint = muted) }
             }
 

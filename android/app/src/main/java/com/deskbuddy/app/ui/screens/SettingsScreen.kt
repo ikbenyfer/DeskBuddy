@@ -249,7 +249,7 @@ fun SettingsScreen(
             item {
                 Section("Updates") {
                     SwitchRow("Automatisch op updates controleren", null, s.autoUpdate) { v -> vm.prefs.update { it.copy(autoUpdate = v) } }
-                    OutlinedButton(onClick = onCheckUpdate) { Text("Nu controleren") }
+                    Button(onClick = onCheckUpdate) { Text("Updaten") }
                     Text("DeskBuddy ${BuildConfig.VERSION_NAME}", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
