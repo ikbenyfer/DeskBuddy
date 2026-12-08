@@ -37,6 +37,8 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
     val voiceState: StateFlow<String> = _voiceState
     private val _voiceMsg = MutableStateFlow("")
     val voiceMsg: StateFlow<String> = _voiceMsg
+    /** De pc kijkt live mee met het scherm (Gemini krijgt schermbeelden). */
+    val watching = MutableStateFlow(false)
     private val _muted = MutableStateFlow(false)
     val muted: StateFlow<Boolean> = _muted
     private var voiceOn = false
@@ -389,6 +391,7 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
                 val st = o.optString("state")
                 _voiceState.value = st
                 _voiceMsg.value = o.optString("message")
+                if (st == "off" || st == "error" || st == "connecting") watching.value = false
                 when (st) {
                     "thinking" -> setExpression(Expression.THINKING)
                     "speaking" -> { if (_expression.value == Expression.THINKING || _expression.value == Expression.WORKING) setExpression(Expression.IDLE) }
@@ -405,6 +408,7 @@ class BuddyViewModel(app: Application) : AndroidViewModel(app) {
             "voice_interrupt" -> live.flush()
             "voice_card" -> o.optJSONObject("card")?.let { showCard(InfoCard.from(it)) }
             "voice_turn_done" -> dropAudio = false
+            "voice_watch" -> watching.value = o.optBoolean("on")
             "thinking" -> if (mine) setExpression(Expression.THINKING)
             "say" -> if (mine) say(o.optString("text"), Expression.EXCITED)
             "action_started" -> if (mine) {

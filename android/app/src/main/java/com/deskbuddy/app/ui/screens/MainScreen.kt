@@ -185,6 +185,17 @@ private fun VoiceFaceScreen(vm: BuddyViewModel, dark: Boolean, onSettings: () ->
             Icon(Icons.Outlined.Settings, "Instellingen", tint = dim.copy(alpha = 0.45f))
         }
         UpdateChip(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp), accent)
+        val watching by vm.watching.collectAsState()
+        AnimatedVisibility(watching && conn == ConnState.CONNECTED, enter = fadeIn(), exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 14.dp)) {
+            val blink = rememberInfiniteTransition(label = "watch")
+            val a by blink.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "watchDot")
+            Row(verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.background(accent.copy(alpha = 0.15f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 5.dp)) {
+                Box(Modifier.size(8.dp).graphicsLayer { alpha = a }.background(Color(0xFFEF4444), CircleShape))
+                Text("  Kijkt mee met je scherm", color = accent, style = MaterialTheme.typography.labelLarge)
+            }
+        }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

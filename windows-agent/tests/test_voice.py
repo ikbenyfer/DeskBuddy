@@ -225,3 +225,31 @@ def test_picture_is_checked_before_showing(monkeypatch):
     verdict = [None]   # controleren lukte niet: titel die het best past
     r = visuals.picture("fries onions", key="k")
     assert r["title"] == "Fries with onions" and not r["checked"]
+
+
+def test_watch_screen_streams_frames_only_on_change(monkeypatch):
+    frames = iter([(b"A", bytes(64 * 36)), (b"A2", bytes(64 * 36)), (b"B", bytes([200]) * (64 * 36))] * 50)
+    monkeypatch.setattr(live, "grab_screen_frame", lambda *a: (lambda f: (f[0].decode(), f[1]))(next(frames)))
+    monkeypatch.setattr(live, "WATCH_FPS", 20.0)
+    assert live.frame_changed(None, b"x") and not live.frame_changed(bytes(10), bytes(10))
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, m):
+            self.sent.append(json.loads(m)["realtimeInput"]["video"]["data"])
+
+    async def main():
+        agent, client = FakeAgent(), FakeClient()
+        vs = live.VoiceSession(agent, client)
+        vs.ws = WS()
+        res = await vs._run_tool(vs.ws, "watch_screen", {"on": True})
+        await asyncio.sleep(0.3)
+        res2 = await vs._run_tool(vs.ws, "watch_screen", {"on": False})
+        return vs, client, res, res2
+
+    vs, client, res, res2 = asyncio.run(main())
+    assert res["ok"] and res2["ok"]
+    assert vs.ws.sent[:2] == ["A", "B"]          # "A2" is hetzelfde beeld: niet opnieuw gestuurd
+    assert [m["on"] for m in client.msgs if m["type"] == "voice_watch"] == [True, False]

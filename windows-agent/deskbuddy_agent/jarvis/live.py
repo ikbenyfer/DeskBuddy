@@ -140,6 +140,14 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
         }, "required": ["title", "steps"]},
     },
     {
+        "name": "watch_screen",
+        "description": "Starts or stops WATCHING ALONG with the PC screen live. While on, you receive a fresh image "
+                       "of the screen about every second whenever it changes, so you always see the current screen. "
+                       "Use on=true when the user says 'kijk mee', 'meekijken', 'kijk naar mijn scherm terwijl ik...' "
+                       "or wants help with something they are doing. Use on=false when they say stop or are done.",
+        "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
+    },
+    {
         "name": "look_at_screen",
         "description": "Takes a screenshot of the PC screen and shows it to you, so you can see and describe "
                        "what is on the screen or help with it.",
@@ -208,6 +216,28 @@ def search_answer(key: str, query: str) -> Dict[str, str]:
     return search(key, query)
 
 
+WATCH_FPS = 1.0          # meekijken: hooguit zoveel beelden per seconde (aanbevolen voor Gemini Live)
+WATCH_MAX_S = 15 * 60    # meekijken stopt vanzelf na een kwartier (scheelt quotum)
+WATCH_CHANGE = 1.2       # gemiddeld grijswaarde-verschil waarboven het scherm "veranderd" is
+
+
+def grab_screen_frame(max_side: int = 1024, quality: int = 60):
+    """Schermbeeld als (jpeg-base64, kleine vingerafdruk om veranderingen te zien)."""
+    from PIL import ImageGrab
+    img = ImageGrab.grab()
+    sig = img.resize((64, 36)).convert("L").tobytes()
+    img.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=quality)
+    return base64.b64encode(buf.getvalue()).decode("ascii"), sig
+
+
+def frame_changed(a: Optional[bytes], b: bytes) -> bool:
+    if a is None or len(a) != len(b):
+        return True
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(b) > WATCH_CHANGE
+
+
 def grab_screen_jpeg(max_side: int = 1280) -> str:
     from PIL import ImageGrab
     img = ImageGrab.grab()
@@ -237,6 +267,7 @@ class VoiceSession:
         self.in_buf: List[str] = []
         self.out_buf: List[str] = []
         self.speaking = False
+        self.watch_task: Optional[asyncio.Task] = None
 
     # ------------------------------------------------------------------ bediening
     def start(self) -> None:
@@ -246,6 +277,7 @@ class VoiceSession:
 
     async def stop(self) -> None:
         self.closed = True
+        await self._set_watch(False, quiet=True)
         if self.task:
             self.task.cancel()
             try:
@@ -340,6 +372,60 @@ class VoiceSession:
         except Exception as e:  # noqa: BLE001 - netwerk, geen plaatje gevonden
             log.warning("Visual %s mislukt: %s", name, e)
             return {"ok": False, "message": "Could not show it: %s" % str(e)[:150]}
+
+    async def _set_watch(self, on: bool, quiet: bool = False) -> None:
+        """Meekijken aan/uit: stuurt live schermbeelden naar Gemini zolang het aan staat."""
+        running = self.watch_task is not None and not self.watch_task.done()
+        if on and not running:
+            self.watch_task = asyncio.ensure_future(self._watch_loop())
+            self.agent.emit("log", text="Kijkt live mee met het scherm", level="run")
+        elif not on and running:
+            self.watch_task.cancel()
+            self.watch_task = None
+            self.agent.emit("log", text="Meekijken gestopt", level="info")
+        elif not on:
+            self.watch_task = None
+        if not quiet and not self.closed:
+            try:
+                await self.client.send({"type": "voice_watch", "on": bool(on)})
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _watch_loop(self) -> None:
+        from websockets.exceptions import ConnectionClosed
+        loop = asyncio.get_running_loop()
+        last: Optional[bytes] = None
+        last_sent = 0.0
+        started = time.time()
+        try:
+            while not self.closed and time.time() - started < WATCH_MAX_S:
+                t0 = time.time()
+                cfg = self.agent.config
+                if cfg.get("paused") or "screenshot" in (cfg.get("disabled_actions") or []):
+                    break
+                ws = self.ws
+                if ws is not None:
+                    jpeg, sig = await loop.run_in_executor(None, grab_screen_frame)
+                    # Alleen bij verandering sturen; elke 20 s toch één, zodat Gemini zeker het actuele beeld heeft.
+                    if frame_changed(last, sig) or t0 - last_sent > 20:
+                        try:
+                            await ws.send(json.dumps({"realtimeInput": {"video": {"mimeType": "image/jpeg", "data": jpeg}}}))
+                            last, last_sent = sig, t0
+                        except ConnectionClosed:
+                            last = None   # na herverbinden meteen een nieuw beeld
+                else:
+                    last = None
+                await asyncio.sleep(max(0.05, 1.0 / WATCH_FPS - (time.time() - t0)))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("Meekijken gestopt: %s", e)
+        if not self.closed:
+            self.agent.emit("log", text="Meekijken gestopt", level="info")
+            try:
+                await self.client.send({"type": "voice_watch", "on": False})
+            except Exception:  # noqa: BLE001
+                pass
 
     def _asked(self, fallback: str) -> str:
         """Wat de gebruiker in deze beurt echt zei (het transcript), anders wat het model doorgaf."""
@@ -587,13 +673,22 @@ class VoiceSession:
             await self._card({"kind": "text", "icon": str(args.get("icon") or "info"), "title": str(args.get("title", ""))[:40],
                               "text": str(args.get("text", ""))[:400], "mood": str(args.get("mood") or "")})
             return {"ok": True, "result": "Shown on the tablet."}
-        if name == "look_at_screen":
+        if name in ("look_at_screen", "watch_screen"):
             if self.agent.config.get("paused"):
                 return {"ok": False, "message": "DeskBuddy is gepauzeerd op de pc."}
             if "screenshot" in (self.agent.config.get("disabled_actions") or []):
                 return {"ok": False, "message": "Schermafbeeldingen staan uit op de pc."}
+        if name == "watch_screen":
+            on = args.get("on", True) not in (False, "false", 0)
+            await self._set_watch(on)
+            if on:
+                return {"ok": True, "result": "You are now watching the PC screen live. Images arrive automatically "
+                                              "about every second when something changes. ALWAYS answer from the newest "
+                                              "image. Tell the user briefly that you are watching along."}
+            return {"ok": True, "result": "Stopped watching the screen."}
+        if name == "look_at_screen":
             self.agent.emit("log", text="Kijkt naar het scherm", level="run")
-            jpeg = await loop.run_in_executor(None, grab_screen_jpeg)
+            jpeg, _ = await loop.run_in_executor(None, grab_screen_frame, 1280, 70)
             await ws.send(json.dumps({"realtimeInput": {"video": {"mimeType": "image/jpeg", "data": jpeg}}}))
             return {"ok": True, "result": "The current screenshot has been sent to you as an image. Look at it and "
                                           "answer the user's question about it briefly."}
