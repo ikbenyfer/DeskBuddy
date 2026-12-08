@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import math
 import re
 import urllib.parse
@@ -17,6 +18,8 @@ from .. import VERSION
 
 UA = {"User-Agent": "DeskBuddy/%s (personal desk assistant; https://github.com/ikbenyfer)" % VERSION}
 MAX_SIDE = 960
+MIN_SCORE = 8   # plaatjescontrole: minimaal 8 van 10, anders liever niets laten zien
+log = logging.getLogger("deskbuddy.visuals")
 
 
 class VisualError(Exception):
@@ -49,24 +52,28 @@ def to_jpeg_b64(data: bytes, max_side: int = MAX_SIDE) -> Tuple[str, int, int]:
 
 
 # ---------------------------------------------------------------- foto's en uitlegplaatjes
-def _wiki(lang: str, query: str) -> Optional[Dict[str, str]]:
-    url = ("https://%s.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrlimit=4&gsrsearch=%s"
+def _wiki(lang: str, query: str, n: int = 3) -> List[Dict[str, str]]:
+    url = ("https://%s.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrlimit=5&gsrsearch=%s"
            "&prop=pageimages|extracts&exintro=1&explaintext=1&exsentences=2&piprop=thumbnail&pithumbsize=%d"
            % (lang, urllib.parse.quote(query), MAX_SIDE))
     pages = sorted((_json(url).get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    out = []
     for p in pages:
         src = (p.get("thumbnail") or {}).get("source")
         if src:
-            return {"url": src, "title": p.get("title", ""), "text": (p.get("extract") or "").strip(),
-                    "credit": "Wikipedia (%s)" % lang}
-    return None
+            out.append({"url": src, "title": p.get("title", ""), "text": (p.get("extract") or "").strip(),
+                        "credit": "Wikipedia (%s)" % lang})
+        if len(out) >= n:
+            break
+    return out
 
 
-def _commons(query: str) -> Optional[Dict[str, str]]:
+def _commons(query: str, n: int = 5) -> List[Dict[str, str]]:
     url = ("https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6"
-           "&gsrlimit=6&gsrsearch=%s&prop=imageinfo&iiprop=url|mime&iiurlwidth=%d"
+           "&gsrlimit=12&gsrsearch=%s&prop=imageinfo&iiprop=url|mime&iiurlwidth=%d"
            % (urllib.parse.quote(query), MAX_SIDE))
     pages = sorted((_json(url).get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    out = []
     for p in pages:
         info = (p.get("imageinfo") or [{}])[0]
         src = info.get("thumburl") or info.get("url")
@@ -74,38 +81,140 @@ def _commons(query: str) -> Optional[Dict[str, str]]:
         if re.search(r"[-_ (](?!en\b|nl\b)[a-z]{2}\)?$", title):
             continue  # versie in een andere taal (bv. "...-vi")
         if src and info.get("mime", "").startswith("image/"):
-            return {"url": src, "title": title, "text": "", "credit": "Wikimedia Commons"}
+            out.append({"url": src, "title": title, "text": "", "credit": "Wikimedia Commons"})
+        if len(out) >= n:
+            break
+    return out
+
+
+def candidates(query: str, kind: str = "photo", query_nl: str = "") -> List[Dict[str, str]]:
+    """Verzamelt meerdere mogelijke plaatjes uit Wikipedia (nl/en) en Wikimedia Commons."""
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = []
+    if query_nl:
+        jobs.append(lambda: _wiki("nl", query_nl))
+    jobs.append(lambda: _wiki("en", query))
+    jobs.append(lambda: _commons(query + (" diagram" if kind == "diagram" else "")))
+    if kind == "diagram":
+        jobs.append(lambda: _commons(query))
+
+    def safe(fn):
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001
+            return []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        groups = list(ex.map(safe, jobs))
+    seen, out = set(), []
+    for g in groups:
+        for c in g:
+            key = c["url"].split("?")[0]
+            if key not in seen:
+                seen.add(key)
+                out.append(c)
+    return out[:10]
+
+
+def _download_all(cands: List[Dict[str, str]]) -> List[Tuple[Dict[str, str], bytes]]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def dl(c):
+        try:
+            return c, _get(c["url"], timeout=20)
+        except Exception:  # noqa: BLE001
+            return c, b""
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        return [(c, b) for c, b in ex.map(dl, cands) if b]
+
+
+CHECK_MODELS = ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash"]
+_check_blocked: Dict[str, float] = {}
+
+
+def check_pictures(key: str, request: str, images: List[bytes], titles: List[str]) -> Optional[int]:
+    """Laat een goedkoop Gemini-model met beeldherkenning kijken welk plaatje echt past.
+
+    Geeft de index, -1 als geen enkel plaatje past, of None als controleren niet lukt (bv. limiet op).
+    Alle plaatjes gaan klein (384 px) in één aanroep, dat kost weinig.
+    """
+    import time
+    from ..brain.llm_gemini import API, GeminiError, _http_json
+    if not key or not images:
+        return None
+    parts: List[Dict[str, Any]] = [{"text": (
+        "The user asked to see a picture of: \"%s\".\n"
+        "Below are %d candidate images, numbered 0 to %d (with their file titles).\n"
+        "Look at the actual image content and be STRICT. Give every image a score from 0 to 10:\n"
+        "10 = the main subject is exactly what was asked, with all requested details visible.\n"
+        "5 = related, or the asked thing is only a side element, or a detail is missing.\n"
+        "0 = something else.\n"
+        "Examples: for 'fries with onions', a hot dog meal with some fries scores 4 and plain fries score 3; "
+        "for 'a map of the VOC trade routes', a map of one explorer's voyage scores 4 and a portrait scores 0.\n"
+        "Answer only JSON: {\"scores\": [<one number per image>], \"why\": \"<max 12 words about the best one>\"}"
+        % (request, len(images), len(images) - 1))}]
+    for i, (img, title) in enumerate(zip(images, titles)):
+        b64, _, _ = to_jpeg_b64(img, max_side=384)
+        parts.append({"text": "Image %d (title: %s):" % (i, title[:80])})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+    body = {"contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
+    for m in CHECK_MODELS:
+        if _check_blocked.get(m, 0) > time.time():
+            continue
+        try:
+            d = _http_json("%s/models/%s:generateContent?key=%s" % (API, m, urllib.parse.quote(key)), body, timeout=40)
+        except GeminiError as e:
+            if any(x in str(e) for x in ("429", "404")) or "quota" in str(e).lower():
+                _check_blocked[m] = time.time() + 900
+                continue
+            return None
+        except OSError:
+            return None
+        txt = "".join(p.get("text", "") for p in
+                      (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []))
+        mt = re.search(r'"scores"\s*:\s*\[([^\]]*)\]', txt)
+        if not mt:
+            return None
+        scores = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", mt.group(1))][:len(images)]
+        log.info("Plaatjescontrole (%s) voor '%s': %s %s", m, request[:60], scores,
+                 (re.search(r'"why"\s*:\s*"([^"]*)"', txt) or [None, ""])[1])
+        if not scores:
+            return None
+        best = max(range(len(scores)), key=lambda i: (scores[i], -i))
+        return best if scores[best] >= MIN_SCORE else -1
     return None
 
 
-def picture(query: str, kind: str = "photo", query_nl: str = "") -> Dict[str, Any]:
-    """Zoekt een passend plaatje. kind = photo (iets laten zien) of diagram (uitleg/schema)."""
-    attempts: List[Any] = []
-    if kind == "diagram":
-        # Het hoofdplaatje van het Wikipedia-artikel is meestal het duidelijkste uitlegplaatje.
-        if query_nl:
-            attempts.append(lambda: _wiki("nl", query_nl))
-        attempts += [lambda: _wiki("en", query), lambda: _commons(query + " diagram"), lambda: _commons(query)]
+def _word_score(request: str, title: str) -> int:
+    words = {w for w in re.findall(r"[a-zÀ-ɏ]{3,}", request.lower())}
+    t = title.lower()
+    return sum(1 for w in words if w in t)
+
+
+def picture(query: str, kind: str = "photo", query_nl: str = "", key: str = "", request: str = "") -> Dict[str, Any]:
+    """Zoekt een plaatje dat echt klopt: meerdere kandidaten ophalen en laten controleren.
+
+    kind = photo (iets laten zien) of diagram (uitleg/schema).
+    """
+    cands = candidates(query, kind, query_nl)
+    got = _download_all(cands)
+    if not got:
+        raise VisualError("Geen plaatje gevonden voor '%s'" % query)
+    request = request or query
+    verdict = check_pictures(key, request, [b for _, b in got], [c["title"] for c, _ in got])
+    if verdict == -1:
+        raise VisualError("NO_MATCH: none of the %d pictures found really shows '%s' (titles: %s)"
+                          % (len(got), request, "; ".join(c["title"] for c, _ in got[:6])))
+    if verdict is None:
+        # Controleren lukte niet (limiet): kies het plaatje waarvan de titel het best past.
+        verdict = max(range(len(got)), key=lambda i: (_word_score(request + " " + query, got[i][0]["title"]), -i))
+        checked = False
     else:
-        if query_nl:
-            attempts.append(lambda: _wiki("nl", query_nl))
-        attempts += [lambda: _wiki("en", query), lambda: _commons(query)]
-    last = None
-    for fn in attempts:
-        try:
-            hit = fn()
-        except Exception as e:  # noqa: BLE001
-            last = e
-            continue
-        if not hit:
-            continue
-        try:
-            b64, w, h = to_jpeg_b64(_get(hit["url"], timeout=20))
-        except Exception as e:  # noqa: BLE001
-            last = e
-            continue
-        return {"image": b64, "w": w, "h": h, "title": hit["title"], "text": hit["text"][:240], "credit": hit["credit"]}
-    raise VisualError("Geen plaatje gevonden voor '%s'%s" % (query, " (%s)" % last if last else ""))
+        checked = True
+    c, data = got[verdict]
+    b64, w, h = to_jpeg_b64(data)
+    return {"image": b64, "w": w, "h": h, "title": c["title"], "text": c["text"][:240], "credit": c["credit"],
+            "checked": checked}
 
 
 # ---------------------------------------------------------------- kaart (OpenStreetMap-tegels)

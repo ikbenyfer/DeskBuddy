@@ -196,3 +196,32 @@ def test_voice_falls_back_to_simpler_model_on_quota():
     assert vs.model == "gemini-2.5-flash-native-audio-latest"
     assert any("eenvoudiger model" in m.get("message", "") for m in client.msgs)
     live._voice_blocked.clear()
+
+
+def test_picture_is_checked_before_showing(monkeypatch):
+    import io
+    import pytest
+    from PIL import Image
+    from deskbuddy_agent.jarvis import visuals
+    buf = io.BytesIO()
+    Image.new("RGB", (50, 40), (0, 200, 0)).save(buf, "PNG")
+    png = buf.getvalue()
+    cands = [{"url": "u%d" % i, "title": t, "text": "", "credit": "Wikimedia Commons"}
+             for i, t in enumerate(["Plain fries", "Fries with onions"])]
+    monkeypatch.setattr(visuals, "candidates", lambda q, k, n: cands)
+    monkeypatch.setattr(visuals, "_download_all", lambda c: [(x, png) for x in c])
+    seen = {}
+
+    def check(key, request, images, titles):
+        seen["request"] = request
+        return verdict[0]
+    monkeypatch.setattr(visuals, "check_pictures", check)
+    verdict = [1]
+    r = visuals.picture("fries onions", key="k", request="patat met uitjes")
+    assert r["title"] == "Fries with onions" and r["checked"] and seen["request"] == "patat met uitjes"
+    verdict = [-1]
+    with pytest.raises(visuals.VisualError, match="NO_MATCH"):
+        visuals.picture("fries onions", key="k", request="patat met uitjes")
+    verdict = [None]   # controleren lukte niet: titel die het best past
+    r = visuals.picture("fries onions", key="k")
+    assert r["title"] == "Fries with onions" and not r["checked"]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import io
 import json
 import logging
@@ -113,7 +114,9 @@ EXTRA_TOOLS: List[Dict[str, Any]] = [
             "query_nl": {"type": "string", "description": "The same subject as a Dutch Wikipedia title, e.g. 'Waterkringloop'"},
             "kind": {"type": "string", "enum": ["photo", "diagram"]},
             "caption": {"type": "string", "description": "Short caption in the user's language"},
-        }, "required": ["query", "kind"]},
+            "request": {"type": "string", "description": "What the user literally asked to see, in their own words "
+                                                          "(with all details, e.g. 'patat met uitjes')"},
+        }, "required": ["query", "kind", "request"]},
     },
     {
         "name": "generate_image",
@@ -298,7 +301,8 @@ class VoiceSession:
                 except visuals.VisualError as e:
                     q = str(args.get("fallback_query") or prompt)[:120]
                     try:
-                        res = await loop.run_in_executor(None, visuals.picture, q, "photo", "")
+                        res = await loop.run_in_executor(None, functools.partial(
+                            visuals.picture, q, "photo", "", key=self.key, request=self._asked(prompt)))
                     except visuals.VisualError:
                         return {"ok": False, "message": str(e)}
                     await self._card({"kind": "image", "title": label or res["title"], "text": "", "image": res["image"],
@@ -311,17 +315,38 @@ class VoiceSession:
                 res = await loop.run_in_executor(None, visuals.osm_map, lat, lon, int(args.get("zoom") or 12))
                 await self._card({"kind": "image", "title": label, "text": "", **res})
                 return {"ok": True, "result": "The map is shown on the tablet."}
-            res = await loop.run_in_executor(None, visuals.picture, str(args.get("query", "")),
-                                             str(args.get("kind") or "photo"), str(args.get("query_nl") or ""))
+            await self._state("thinking")
+            query = str(args.get("query", ""))
+            request = self._asked(str(args.get("request") or args.get("caption") or query))
+            try:
+                res = await loop.run_in_executor(None, functools.partial(
+                    visuals.picture, query, str(args.get("kind") or "photo"), str(args.get("query_nl") or ""),
+                    key=self.key, request=request))
+            except visuals.VisualError as e:
+                if not str(e).startswith("NO_MATCH"):
+                    raise
+                self.agent.emit("log", text="Geen passend plaatje gevonden voor: %s" % request[:80], level="warn")
+                return {"ok": False, "message": str(e)[:300] + ". Nothing was shown. You may try show_picture ONCE more "
+                        "with other, more specific English search words. Otherwise tell the user honestly that you "
+                        "could not find a fitting picture, and offer to draw one (generate_image) if they want."}
             caption = str(args.get("caption") or "") or res["title"]
+            credit = res["credit"] + (" · gecontroleerd" if res.get("checked") else "")
             await self._card({"kind": "image", "title": caption[:60], "text": "", "image": res["image"],
-                              "w": res["w"], "h": res["h"], "credit": res["credit"]})
-            return {"ok": True, "result": "Shown on the tablet: %s. %s" % (res["title"], res.get("text", ""))}
+                              "w": res["w"], "h": res["h"], "credit": credit})
+            note = "" if res.get("checked") else " (Not verified by looking; describe it carefully.)"
+            return {"ok": True, "result": "Shown on the tablet: %s. %s%s" % (res["title"], res.get("text", ""), note)}
         except (KeyError, ValueError, TypeError) as e:
             return {"ok": False, "message": "Bad parameters: %s" % e}
         except Exception as e:  # noqa: BLE001 - netwerk, geen plaatje gevonden
             log.warning("Visual %s mislukt: %s", name, e)
             return {"ok": False, "message": "Could not show it: %s" % str(e)[:150]}
+
+    def _asked(self, fallback: str) -> str:
+        """Wat de gebruiker in deze beurt echt zei (het transcript), anders wat het model doorgaf."""
+        said = "".join(self.in_buf).strip()
+        if said and fallback and fallback.lower() not in said.lower():
+            return "%s (search intent: %s)" % (said[:200], fallback[:120])
+        return (said or fallback)[:300]
 
     async def _card(self, card: Dict[str, Any]) -> None:
         await self.client.send({"type": "voice_card", "card": card})
