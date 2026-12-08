@@ -92,6 +92,11 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
 
     fun nextId(): String = ids.getAndIncrement().toString()
 
+    companion object {
+        /** Via de USB-kabel (adb reverse) is de pc bereikbaar op de tablet zelf. */
+        const val USB_HOST = "127.0.0.1"
+    }
+
     private fun client(pinned: String?): Pair<OkHttpClient, PinnedTrustManager> {
         val tm = PinnedTrustManager(pinned)
         val c = OkHttpClient.Builder()
@@ -140,7 +145,9 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
         certMismatch = false
         var hosts = pc.hosts
         for (round in 0..1) {
-            for (h in hosts) {
+            // Eerst de USB-kabel: de pc-agent zet met `adb reverse` een tunnel naar 127.0.0.1 op.
+            // Zonder kabel wordt dat direct geweigerd, dus het kost geen tijd.
+            for (h in listOf(USB_HOST) + hosts.filter { it != USB_HOST }) {
                 if (gen != generation) return
                 if (openSocket(pc, h, gen)) return
             }
@@ -177,7 +184,7 @@ class AgentConnection(private val context: Context, private val prefs: Prefs) {
                         attempt = 0
                         val name = o.optString("pc_name", pc.name)
                         if (name != pc.name) prefs.savePc(pc.copy(name = name))
-                        _pcName.value = name
+                        _pcName.value = if (host == USB_HOST) "$name · kabel" else name
                         o.optJSONObject("status")?.let { _status.value = PcStatus.from(it) }
                         val arr = o.optJSONArray("actions")
                         actions.value = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getJSONObject(it) }

@@ -159,7 +159,11 @@ class Agent:
                 self.emit("log", text="Server gestart op poort %d (TLS)" % self.port, level="info")
                 self.emit("server", running=True)
                 status_task = asyncio.ensure_future(self.status_loop())
+                from .usb import UsbTunnel
+                usb = UsbTunnel(self.port, self.config.get, self.emit)
+                usb.start()
                 await self._stop.wait()
+                usb.stop()
                 status_task.cancel()
         except OSError as e:
             self.start_error = "Poort %d is al in gebruik (draait DeskBuddy al?)" % self.port

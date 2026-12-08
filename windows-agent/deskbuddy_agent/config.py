@@ -39,6 +39,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "openai_model": "llama3.1",
     },
     "check_updates": True,
+    "usb_cable": True,      # tablet ook via de USB-kabel (adb reverse)
+    "adb_path": "",         # leeg = automatisch zoeken
 }
 
 

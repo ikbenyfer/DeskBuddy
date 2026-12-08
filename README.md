@@ -45,6 +45,19 @@ Gegevens (koppelingen, certificaat, AI-instellingen, log) staan in `%APPDATA%\De
 - **Noodstop**: de rode knop in het pc-venster (of systeemvak) stopt alles en pauzeert DeskBuddy. In de app stopt tikken op de microfoon tijdens het praten/werken alles.
 - Elke uitgevoerde actie staat live in het logboek van het pc-venster én als chip in de app.
 
+## Via de USB-kabel (zonder wifi)
+
+De tablet kan ook via de USB-kabel met de pc praten:
+
+1. Zet op de tablet **USB-foutopsporing** aan (Instellingen → Ontwikkelaarsopties).
+2. Sluit de tablet met de kabel aan op de pc en tik op de tablet op **Toestaan**.
+3. Klaar: de agent zet automatisch een tunnel op (`adb reverse`), en de app probeert altijd eerst de kabel
+   en daarna wifi. Bovenin staat dan "· kabel" achter de naam van de pc.
+
+Hiervoor heeft de pc `adb` nodig (Android platform-tools). De agent zoekt die zelf in PATH, de Android SDK
+en mappen `platform-tools` in je gebruikersmap; een andere plek kan in `config.json` bij `adb_path`.
+Uitzetten: `"usb_cable": false`. Koppeling, certificaat-pin en token blijven hetzelfde als via wifi.
+
 ## Wat kan DeskBuddy?
 
 Voorbeelden (Nederlands of Engels):
